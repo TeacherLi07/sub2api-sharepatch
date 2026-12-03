@@ -52,6 +52,7 @@ func OpenPostgresTestFixture(t *testing.T) (context.Context, *sql.DB) {
 	}
 	db := serviceDB
 	fixture := []string{
+		`CREATE TABLE accounts (id BIGSERIAL PRIMARY KEY, deleted_at TIMESTAMPTZ)`,
 		`CREATE TABLE users (
 		id BIGSERIAL PRIMARY KEY, email TEXT NOT NULL, status TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), deleted_at TIMESTAMPTZ,
@@ -123,8 +124,8 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sharepatch_schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 1 {
-		t.Fatalf("migration rows = %d, want exactly one", migrationCount)
+	if migrationCount != 2 {
+		t.Fatalf("migration rows = %d, want exactly two", migrationCount)
 	}
 	startsAt := time.Now().UTC().Add(-time.Hour)
 	if _, err := db.ExecContext(ctx, `INSERT INTO usage_cleanup_tasks (status) VALUES ('pending')`); err != nil {

@@ -1,0 +1,98 @@
+package sharepatch
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/gin-gonic/gin"
+)
+
+type AccountSelection struct {
+	ID      int64
+	Visible bool
+}
+
+// AccountPage filters before pagination. Missing preferences include future accounts.
+func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pageSize int) ([]AccountSelection, int64, error) {
+	tx, err := h.store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	const from = ` FROM accounts a LEFT JOIN sharepatch_account_visibility v ON v.account_id = a.id
+        WHERE a.deleted_at IS NULL AND ($1 OR COALESCE(v.visible, TRUE))`
+	var total int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+from, includeHidden).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE)`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]AccountSelection, 0)
+	for rows.Next() {
+		var item AccountSelection
+		if err := rows.Scan(&item.ID, &item.Visible); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		items = append(items, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+func (s *Store) setAccountVisibility(ctx context.Context, accountID int64, visible bool) error {
+	result, err := s.db.ExecContext(ctx, `
+        INSERT INTO sharepatch_account_visibility(account_id, visible)
+        SELECT id, $2 FROM accounts WHERE id = $1 AND deleted_at IS NULL
+        ON CONFLICT (account_id) DO UPDATE SET visible = EXCLUDED.visible`, accountID, visible)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (h *Handler) SetAccountVisibility(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid account ID")
+		return
+	}
+	var req struct {
+		Visible *bool `json:"visible" binding:"required"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		response.BadRequest(c, "visible must be a boolean")
+		return
+	}
+	err = h.store.setAccountVisibility(c.Request.Context(), id, *req.Visible)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.Error(c, http.StatusNotFound, "account not found")
+		return
+	}
+	if err != nil {
+		sharepatchLogger.Error("account visibility update failed", "error", safeSharepatchError(err))
+		response.Error(c, http.StatusInternalServerError, "failed to save account visibility")
+		return
+	}
+	response.Success(c, gin.H{"visible": *req.Visible})
+}

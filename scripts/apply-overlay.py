@@ -84,19 +84,23 @@ def register_sharepatch_routes(router: Path) -> None:
     patch_regex(
         router,
         r"^([ \t]+)(routes\.RegisterPaymentRoutes\()",
-        r"\1routes.RegisterSharepatchRoutes(v1, h.Sharepatch, jwtAuth, adminAuth, auditLog)\n\1\2",
+        r"\1routes.RegisterSharepatchRoutes(v1, h.Sharepatch, h.Admin.Account, jwtAuth, adminAuth, auditLog)\n\1\2",
         "shared billing API route registration",
-        "routes.RegisterSharepatchRoutes(v1, h.Sharepatch, jwtAuth, adminAuth, auditLog)",
+        "routes.RegisterSharepatchRoutes(v1, h.Sharepatch, h.Admin.Account, jwtAuth, adminAuth, auditLog)",
     )
 
 
 def apply_backend(upstream: Path, patch_repo: str) -> None:
     backend = upstream / "backend"
     copy_tree(ROOT / "overlay/backend/internal/sharepatch", backend / "internal/sharepatch")
+    copy_tree(ROOT / "overlay/backend/internal/handler/admin", backend / "internal/handler/admin")
+    shutil.copy2(ROOT / "overlay/backend/internal/server/routes/sharepatch_accounts_test.go", backend / "internal/server/routes/sharepatch_accounts_test.go")
     routes_source = ROOT / "overlay/backend/internal/server/routes/sharepatch.go"
     if not routes_source.is_file():
         fail(f"overlay route file is missing: {routes_source}")
     shutil.copy2(routes_source, backend / "internal/server/routes/sharepatch.go")
+    shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_snapshot.go", backend / "internal/service/sharepatch_account_snapshot.go")
+    shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_snapshot_test.go", backend / "internal/service/sharepatch_account_snapshot_test.go")
     update_test = ROOT / "overlay/backend/internal/service/update_service_sharepatch_test.go"
     shutil.copy2(update_test, backend / "internal/service/update_service_sharepatch_test.go")
 

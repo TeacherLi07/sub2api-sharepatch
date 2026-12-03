@@ -1,6 +1,6 @@
 # sub2api-sharepatch
 
-此仓库为 Sub2API 上游正式版维护共享账单、Codex 教程定制及待上游合并的 Codex 额度恢复补丁。Push、PR CI、定时和手动发布都会解析上游最新正式 Release 的 tag 与 commit SHA，并在一次运行中固定使用该 SHA 完成检出、补丁应用、测试和构建。默认分支 `master` 的 push 在 CI 全部通过后自动正式发布，直接复用本次验证的更新包和 Docker 构建目录；其它分支、PR 及手动 CI 只验证，不发布。
+此仓库为 Sub2API 上游正式版维护共享账单、Codex 教程定制与账号概览。Push、PR CI、定时和手动发布都会解析上游最新正式 Release 的 tag 与 commit SHA，并在一次运行中固定使用该 SHA 完成检出、补丁应用、测试和构建。默认分支 `master` 的 push 在 CI 全部通过后自动正式发布，直接复用本次验证的更新包和 Docker 构建目录；其它分支、PR 及手动 CI 只验证，不发布。
 
 CI 与发布使用该固定提交的 `backend/go.mod` 指定的 Go 版本；源码 Docker 构建保留上游的 Go 镜像版本，避免上游升级工具链后旧版本补丁阻断发布。
 
@@ -20,9 +20,6 @@ printf 'Using upstream release %s (%s)\n' "$UPSTREAM_RELEASE_TAG" "$UPSTREAM_REL
 git clone https://github.com/Wei-Shaw/sub2api.git ../sub2api-upstream
 git -C ../sub2api-upstream checkout --detach "$UPSTREAM_RELEASE_SHA"
 
-python3 scripts/apply-codex-pool-quota.py \
-  --upstream ../sub2api-upstream \
-  --upstream-sha "$UPSTREAM_RELEASE_SHA"
 python3 scripts/apply-overlay.py \
   --upstream ../sub2api-upstream \
   --upstream-sha "$UPSTREAM_RELEASE_SHA" \
@@ -35,23 +32,27 @@ cd ../sub2api-upstream/backend/cmd/server
 go run -mod=mod github.com/google/wire/cmd/wire
 ```
 
-三个脚本都要求明确传入 SHA，并拒绝工作树 SHA 不匹配的源码。额度补丁必须最先应用，要求干净的临时检出；其后依次应用共享账单与教程定制，最后生成 Wire。只需要共享账单功能时，只运行 `apply-overlay.py`；三项补丁仍可独立应用。锚点缺失、歧义或补丁冲突会阻断构建；`.work/` 是本地测试数据，不会提交到补丁仓库。
+两个脚本都要求明确传入 SHA，并拒绝工作树 SHA 不匹配的源码。只对干净的临时检出应用共享账单与教程定制，最后生成 Wire。只需要共享账单功能时，只运行 `apply-overlay.py`。锚点缺失、歧义或补丁冲突会阻断构建；`.work/` 是本地测试数据，不会提交到补丁仓库。
 
-### Codex 账户池额度恢复
+### 账号概览
 
-[上游 PR #9024](https://github.com/Wei-Shaw/sub2api/pull/9024) 的 5 个提交固定到 `06629eb94471889b2509c6e9b0470ece909a6a75`，完整差异和来源记录在 [`customizations/codex-pool-quota/`](customizations/codex-pool-quota/manifest.json)。CI 与 CD 使用仓库内同一份补丁和 SHA256 校验，无需等待上游合并，也不会自动跟踪远程分支后续提交。应用保留上游 Release HEAD，构建元数据另记 PR 来源、固定提交和补丁哈希。
+共同账单页面提供可滚动、分页的只读账号小窗，展示账号标识、容量、状态、用量窗口和最近使用；用量窗口读取已有采样和缓存，刷新不会发起上游探测、重置额度或修改账号状态，不提供修改账号或重置额度的入口。容量统计无法读取时显示「—」，不会当成零使用。用量采样有时间戳时显示记录时间，无可用数据时明确提示。账号概览独立加载，失败不影响账单。
 
-该功能默认关闭，管理员在 OpenAI 分组中启用后，HTTP 和 Responses WebSocket 可返回 `usage_limit_reached` 及账户池最早已知恢复时间 `resets_at`。迁移 `253_group_openai_codex_pool_quota_error.sql` 随程序分发，默认值为 `false`。两条工作流均设置 `CODEX_POOL_QUOTA_TEST_DSN`，让真实 PostgreSQL 迁移与持久化回归随 Go 测试执行，而非跳过。
+管理员在此小窗中可以逐个控制账号是否展示，设置保存在数据库并对所有用户生效。默认全部显示，后续新增账号也默认显示；管理员始终能看到隐藏账号并重新显示。普通用户接口在服务端先过滤隐藏账号再分页，且只返回展示所需字段，不返回凭据、代理、内部错误信息或完整账号配置。
 
-若未来上游已完整包含同一差异，应用脚本通过反向检查后跳过；部分合并或上游改动造成冲突时会失败，需要重新审查后更新或移除补丁。更新固定提交时必须同步差异、manifest、发布说明和 `PATCH_REVISION`，再通过完整验证。补丁修订号为 `14`，当前 v0.2.25 基线对应 `v0.2.25-share.14`，支持 push 自动正式发布、每日 04:23 UTC 跟随上游及手动发布。
+### Codex 账户池额度恢复 PR
 
-额度补丁与现有两项补丁已在 v0.2.25 组合验证，范围与本地限制见 [额度补丁接入记录](docs/codex-pool-quota-2026-11-25.md)。此前上游兼容性审查覆盖 v0.2.20–v0.2.23 及上游 `main`，包括按用户合并扣费和 Ultra Fast 前端测试的适配。v0.2.20 新增的管理 MCP 内部分发也应用共享账单限制，余额调整、订阅授予与续期不能通过 MCP 绕过限制。详见 [v0.2.20–v0.2.23 审查](docs/upstream-audit-2026-11-18.md) 和 [v0.2.15–v0.2.20 审查](docs/upstream-audit-2026-11-07.md)。
+PR #9024 本身保留，sharepatch 不再接入或打包此 PR：CI、本地标准应用流程及发布构建均不应用它，发布元数据的 `codex_pool_quota_patch` 为 `null`。仓库中的固定 diff、来源 manifest、独立应用脚本及[旧接入记录](docs/codex-pool-quota-2026-11-25.md)仅保留供历史追溯，不属于当前构建流程。上游自身已有的行为保持跟随上游。
+
+补丁修订号为 `15`，当前适配最新正式版 `v0.2.27`（`4f41f253f4422753ce7ba16f7ad7ab5d0bdf05e5`，2026-12-02 发布），对应 `v0.2.27-share.15`。本次适配见 [v0.2.27 审查记录](docs/upstream-audit-2026-12-03.md)。此前上游兼容性审查见 [v0.2.20–v0.2.23 审查](docs/upstream-audit-2026-11-18.md) 和 [v0.2.15–v0.2.20 审查](docs/upstream-audit-2026-11-07.md)。
 
 ### Codex 使用教程配置
 
-Codex 教程定制与共享账单 overlay 分开放置、分别应用。OpenAI 分组的“使用密钥”教程只显示“Codex CLI (WebSocket)”入口，并默认启用该配置。教程模板位于 [`customizations/codex/frontend/src/sub2apiCodex/codexWebsocketConfig.ts`](customizations/codex/frontend/src/sub2apiCodex/codexWebsocketConfig.ts)，模型默认值和配置文本可直接编辑；模板启用 `api_key_model_discovery = true`，Codex 会从 API 端点获取最新模型列表，前端不再提供本地模型目录下载。CI 与发布流程会先应用固定额度补丁，再依次应用 overlay 与教程定制。
+Codex 教程定制与共享账单 overlay 分开放置、分别应用。OpenAI 分组的“使用密钥”教程只显示“Codex CLI (WebSocket)”入口，并默认启用该配置。教程模板位于 [`customizations/codex/frontend/src/sub2apiCodex/codexWebsocketConfig.ts`](customizations/codex/frontend/src/sub2apiCodex/codexWebsocketConfig.ts)，模型默认值和配置文本可直接编辑；模板启用 `api_key_model_discovery = true`，Codex 会从 API 端点获取最新模型列表，前端不再提供本地模型目录下载。CI 与发布流程依次应用 overlay 与教程定制。
 
-默认模型继续由模板统一配置，CC Switch 导入同步使用该值。v0.2.20 起保留上游 API Key 默认认证、图片扩展认证头和 CC Switch 的 JSON 配置载荷；WebSocket 教程包含实时联网搜索，并仅在 API Key 模式启用图片生成功能。手动选择 legacy 模式时仍生成 `auth.json`，不启用 API Key 图片功能。
+配置内容、模型目录来源和修改方法见 [Codex 配置说明](docs/codex-configuration.md)。
+
+默认模型继续由模板统一配置，CC Switch 导入同步使用该值。v0.2.20 起保留上游 API Key 默认认证、图片扩展认证头和 CC Switch 的 JSON 配置载荷；WebSocket 教程包含实时联网搜索，沙箱联网使用新版 `[sandbox_workspace_write] network_access = true`，并仅在 API Key 模式启用图片生成功能。手动选择 legacy 模式时仍生成 `auth.json`，不启用 API Key 图片功能。
 
 ## 首次启用
 
@@ -117,7 +118,7 @@ CI 与发布共用 `verify.yml`：对上游源码应用补丁后，将相同的�
 
 前端完整 Vitest 测试与类型检查、生产构建分别在独立 job 并行执行。`scripts/build-frontend.py` 保留完整的上游 `pnpm run build`，包括 i18n 回归、`vue-tsc -b` 和 Vite 插件的检查；仅当 `typecheck` 与 `build` 两条命令均与已核实的组合完全一致时，省去重复的 `vue-tsc --noEmit`。上游修改任一命令时，自动恢复单独的 `pnpm run typecheck` 再执行构建，避免后续新增检查被漏掉。
 
-前端构建完成后即可与 Go、前端测试并行编译 Linux/amd64 更新包、打包容器并检查实际镜像的运行权限与资源。最终 `complete` job 必须收到源码准备、全部 Go 分片、前端完整测试、类型检查与构建、镜像打包检查五组成功结果，才向 CD 输出 artifact；任一失败、跳过或取消均不能通过。发布端重新校验产物的补丁提交、上游 SHA、版本、附件及二进制哈希，再打包并检查最终候选镜像。当前发布产物面向 Ubuntu/Linux x64。发布版本格式为 `v<上游版本>-share.<PATCH_REVISION>`；`release-metadata.json` 记录上游 tag、commit、补丁 commit、Codex 额度补丁来源与哈希、二进制 SHA256 和发布镜像 digest。
+前端构建完成后即可与 Go、前端测试并行编译 Linux/amd64 更新包、打包容器并检查实际镜像的运行权限与资源。最终 `complete` job 必须收到源码准备、全部 Go 分片、前端完整测试、类型检查与构建、镜像打包检查五组成功结果，才向 CD 输出 artifact；任一失败、跳过或取消均不能通过。发布端重新校验产物的补丁提交、上游 SHA、版本、附件及二进制哈希，再打包并检查最终候选镜像。当前发布产物面向 Ubuntu/Linux x64。发布版本格式为 `v<上游版本>-share.<PATCH_REVISION>`；`release-metadata.json` 记录上游 tag、commit、补丁 commit、未接入 Codex 额度 PR 的标记、二进制 SHA256 和发布镜像 digest。
 
 本地 PostgreSQL 生命周期测试通过 `SHAREPATCH_TEST_DATABASE_URL` 启用，例如：
 

@@ -210,7 +210,6 @@ jobs:
 
           - Upstream source commit: ${UPSTREAM_SHA}
           - Patch commit: ${GITHUB_SHA}
-          - Includes pinned Codex pool quota recovery fix: https://github.com/Wei-Shaw/sub2api/pull/9024 (06629eb94471889b2509c6e9b0470ece909a6a75)
           - Docker image: ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):${SHAREPATCH_VERSION}
           - Compose users can update only the application image to the GHCR image above.
           EOF

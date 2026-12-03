@@ -105,3 +105,46 @@ export const sharepatchAPI = {
     return response.data
   },
 }
+
+export interface SharepatchAccount {
+  id: number
+  name: string
+  capacities: {
+    label: string
+    current: number | null
+    limit: number
+    currency: boolean
+  }[]
+  status: string
+  resumes_at: string | null
+  windows: {
+    label: string
+    utilization: number
+    unknown: boolean
+    resets_at: string | null
+  }[]
+  usage_unavailable: boolean
+  usage_updated_at: string | null
+  last_used_at: string | null
+  visible?: boolean
+}
+
+export interface SharepatchAccountsPage {
+  items: SharepatchAccount[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export const sharepatchAccountsAPI = {
+  list: async (admin: boolean, page: number) => {
+    const response = await apiClient.get<SharepatchAccountsPage>(
+      admin ? '/admin/sharepatch/accounts' : '/sharepatch/accounts',
+      { params: { page, page_size: 20 } },
+    )
+    return response.data
+  },
+  setVisibility: async (id: number, visible: boolean) => {
+    await apiClient.put(`/admin/sharepatch/accounts/${id}/visibility`, { visible })
+  },
+}

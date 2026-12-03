@@ -38,9 +38,8 @@ jobs:
           ref: ${{ inputs.upstream-sha }}
           path: upstream
           persist-credentials: false
-      - name: Apply all patches to the fixed upstream commit
+      - name: Apply billing and tutorial patches to the fixed upstream commit
         run: |
-          python3 scripts/apply-codex-pool-quota.py --upstream upstream --upstream-sha "$UPSTREAM_SHA"
           python3 scripts/apply-overlay.py --upstream upstream --upstream-sha "$UPSTREAM_SHA" --patch-repo "$GITHUB_REPOSITORY"
           python3 scripts/apply-codex-customizations.py --upstream upstream --upstream-sha "$UPSTREAM_SHA"
       - name: Preserve the patched source and Git HEAD for every job
@@ -81,7 +80,6 @@ jobs:
       NO_PROXY: 127.0.0.1,localhost,::1
       SHAREPATCH_REPO: ${{ github.repository }}
       SHAREPATCH_TEST_DATABASE_URL: postgres://sharepatch:sharepatch@127.0.0.1:5432/sharepatch_test?sslmode=disable
-      CODEX_POOL_QUOTA_TEST_DSN: host=127.0.0.1 port=5432 user=sharepatch password=sharepatch dbname=sharepatch_test sslmode=disable
     steps:
       - uses: actions/checkout@v6
         with:

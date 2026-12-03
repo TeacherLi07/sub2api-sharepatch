@@ -63,6 +63,34 @@ class PatchAnchorTests(unittest.TestCase):
                 codex.patch_ccswitch_default_model(path)
             self.assertEqual(path.read_text(), source * 2)
 
+    def test_routed_codex_catalog_supports_current_and_previous_layouts(self):
+        codex = load_script("apply-codex-customizations")
+        for removed_key in ("", "disable_response_storage = true\n"):
+            with self.subTest(removed_key=removed_key), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "UseKeyModal.vue"
+                original = 'review_model = "${model}"\n' + removed_key + '${codexLocalCatalogToml.value}\n[model_providers.sub2api]'
+                path.write_text(original)
+                codex.patch_routed_codex_catalog(path)
+                self.assertNotIn("codexLocalCatalogToml", path.read_text())
+                self.assertNotIn("disable_response_storage", path.read_text())
+                codex.patch_routed_codex_catalog(path)
+                path.write_text(original * 2)
+                with self.assertRaisesRegex(SystemExit, "found 2"):
+                    codex.patch_routed_codex_catalog(path)
+                self.assertEqual(path.read_text(), original * 2)
+
+    def test_catalog_test_removal_preserves_upstream_supported_config_regression(self):
+        codex = load_script("apply-codex-customizations")
+        catalog = "  // Scenario: the platform-preferred model remains selected\n  it('catalog model selection', () => {})\n"
+        regression = "  // Codex rejects these removed top-level keys\n  it('generates only supported keys', () => {})\n"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "UseKeyModal.spec.ts"
+            path.write_text("describe('use key', () => {\n" + catalog + regression + "})\n")
+            codex.remove_catalog_model_selection_tests(path)
+            self.assertNotIn("catalog model selection", path.read_text())
+            self.assertIn(regression, path.read_text())
+
+
     def test_account_homepage_fixture_tracks_only_the_centered_row_layout(self):
         overlay = load_script("apply-overlay")
         old = "    expect(tooltip.classes()).toEqual(expect.arrayContaining(['self-start']))\n"

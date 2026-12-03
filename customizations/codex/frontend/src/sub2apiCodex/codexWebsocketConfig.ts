@@ -1,4 +1,4 @@
-export const CODEX_WEBSOCKET_DEFAULT_MODEL = 'gpt-6-luna'
+export const CODEX_WEBSOCKET_DEFAULT_MODEL = 'gpt-6.1-sol'
 
 export interface CodexWebsocketConfigValues {
   baseUrl: string
@@ -21,6 +21,9 @@ review_model = "${model}"
 web_search = "live"
 model_context_window = 1000000
 model_auto_compact_token_limit = 900000
+
+[sandbox_workspace_write]
+network_access = true
 
 [model_providers.OpenAI]
 name = "OpenAI"

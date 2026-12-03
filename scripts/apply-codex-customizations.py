@@ -120,6 +120,40 @@ def patch_ccswitch_default_model(ccswitch_import: Path) -> str:
     return upstream_models[0][1]
 
 
+def patch_routed_codex_catalog(path: Path) -> None:
+    # v0.2.27 removed disable_response_storage. Keep checked anchors for
+    # both layouts, and never reintroduce the removed key on older releases.
+    patch_text_variants(
+        path,
+        [
+            (
+                'review_model = "${model}"\ndisable_response_storage = true\nmodel_catalog_json = "${escapeTomlBasicString(codexModelCatalogPath.value)}"\n',
+                'review_model = "${model}"\n',
+            ),
+            (
+                'review_model = "${model}"\ndisable_response_storage = true\n${codexLocalCatalogToml.value}\n[model_providers.sub2api]',
+                'review_model = "${model}"\n\n[model_providers.sub2api]',
+            ),
+            (
+                'review_model = "${model}"\n${codexLocalCatalogToml.value}\n[model_providers.sub2api]',
+                'review_model = "${model}"\n\n[model_providers.sub2api]',
+            ),
+        ],
+        "remove local catalog from routed Codex configuration",
+        'review_model = "${model}"\n\n[model_providers.sub2api]',
+    )
+
+
+def remove_catalog_model_selection_tests(path: Path) -> None:
+    patch_regex(
+        path,
+        r"(?ms)^  // Scenario: the platform-preferred model remains selected.*?(?=^  // Codex rejects|^\}\)\n)",
+        "  // Codex customization: models resolve from the API endpoint.\n",
+        "remove catalog-driven model selection tests",
+        "Codex customization: models resolve from the API endpoint.",
+    )
+
+
 def apply_codex_customizations(upstream: Path) -> None:
     frontend = upstream / "frontend/src"
     copy_tree(ROOT / "customizations/codex/frontend/src/sub2apiCodex", frontend / "sub2apiCodex")
@@ -326,21 +360,7 @@ def apply_codex_customizations(upstream: Path) -> None:
         "  const model = preferredModel\n",
         "use routed Codex defaults without a local catalog",
     )
-    patch_text_variants(
-        use_key_modal,
-        [
-            (
-                'review_model = "${model}"\ndisable_response_storage = true\nmodel_catalog_json = "${escapeTomlBasicString(codexModelCatalogPath.value)}"\n',
-                'review_model = "${model}"\ndisable_response_storage = true\n',
-            ),
-            (
-                'review_model = "${model}"\ndisable_response_storage = true\n${codexLocalCatalogToml.value}\n[model_providers.sub2api]',
-                'review_model = "${model}"\ndisable_response_storage = true\n\n[model_providers.sub2api]',
-            ),
-        ],
-        "remove local catalog from routed Codex configuration",
-        'disable_response_storage = true\n\n[model_providers.sub2api]',
-    )
+    patch_routed_codex_catalog(use_key_modal)
     patch_text(
         use_key_modal,
         "${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = \"${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}\"\\n` : ''}env_key = \"SUB2API_API_KEY\"\n",
@@ -656,13 +676,15 @@ def apply_codex_customizations(upstream: Path) -> None:
         "      expect(config).not.toContain('model_catalog_url')\n"
         "      expect(config).not.toContain('model_catalog_json')",
     )
-    patch_regex(
-        use_key_modal_tests,
-        r"(?ms)^  // Scenario: the platform-preferred model remains selected.*?(?=^\}\)\n)",
-        "  // Codex customization: models resolve from the API endpoint.\n",
-        "remove catalog-driven model selection tests",
-        "Codex customization: models resolve from the API endpoint.",
-    )
+    remove_catalog_model_selection_tests(use_key_modal_tests)
+    if "generates only config keys supported by current Codex clients" in use_key_modal_tests.read_text():
+        patch_text(
+            use_key_modal_tests,
+            "    for (const transport of ['keys.useKeyModal.cliTabs.codexCli', 'keys.useKeyModal.cliTabs.codexCliWs']) {\n",
+            "    expect(wrapper.findAll('button').map(button => button.text().trim())).not.toContain('keys.useKeyModal.cliTabs.codexCli')\n"
+            "    for (const transport of ['keys.useKeyModal.cliTabs.codexCliWs']) {\n",
+            "retain current Codex config key checks for the WebSocket-only tutorial",
+        )
 
     ccswitch_tests = frontend / "utils/__tests__/ccswitchImport.spec.ts"
     ccswitch_test_model_import = "from '@/sub2apiCodex/codexWebsocketConfig'"
