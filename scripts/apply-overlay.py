@@ -101,6 +101,17 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
     shutil.copy2(routes_source, backend / "internal/server/routes/sharepatch.go")
     shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_snapshot.go", backend / "internal/service/sharepatch_account_snapshot.go")
     shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_snapshot_test.go", backend / "internal/service/sharepatch_account_snapshot_test.go")
+    # Keep upstream query/persistence logic, suppress only automatic reset side effects
+    # for quota reads originating from the member overview. Checked anchors fail on drift.
+    usage_service = backend / "internal/service/account_usage_service.go"
+    for condition in (
+        "account.ParentAccountID != nil && adminaccess.RestrictedFromContext(ctx) == nil",
+        "err == nil && adminaccess.RestrictedFromContext(ctx) == nil",
+    ):
+        patch_text(
+            usage_service, condition + " {", condition + " && !sharepatchQuotaReadOnly(ctx) {",
+            "member quota read must not notify automatic quota reset",
+        )
     update_test = ROOT / "overlay/backend/internal/service/update_service_sharepatch_test.go"
     shutil.copy2(update_test, backend / "internal/service/update_service_sharepatch_test.go")
 

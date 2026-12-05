@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -177,8 +179,30 @@ func (h *AccountHandler) SharepatchAccounts(shared *sharepatch.Handler, includeH
 				counts, countsAvailable = current, true
 			}
 		}
+		// Bound both concurrency and total waiting time for stale Codex observations.
+		usageCtx, cancelUsage := context.WithTimeout(ctx, 15*time.Second)
+		defer cancelUsage()
+		usages := make([]*service.UsageInfo, len(accounts))
+		jobs := make(chan int, len(accounts))
+		for i := range accounts {
+			jobs <- i
+		}
+		close(jobs)
+		var workers sync.WaitGroup
+		for worker := 0; worker < 4; worker++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for i := range jobs {
+					if h.accountUsageService != nil {
+						usages[i], _ = h.accountUsageService.SharepatchUsageSnapshot(usageCtx, accounts[i])
+					}
+				}
+			}()
+		}
+		workers.Wait()
 		rows := make([]sharepatchAccount, 0, len(accounts))
-		for _, account := range accounts {
+		for index, account := range accounts {
 			var visible *bool
 			if includeHidden {
 				value := visibility[account.ID]
@@ -216,10 +240,7 @@ func (h *AccountHandler) SharepatchAccounts(shared *sharepatch.Handler, includeH
 					}
 				}
 			}
-			var usage *service.UsageInfo
-			if h.accountUsageService != nil {
-				usage, _ = h.accountUsageService.SharepatchUsageSnapshot(ctx, account)
-			}
+			usage := usages[index]
 			row.Windows = sharepatchUsageWindows(usage)
 			row.UsageUnavailable = usage == nil || usage.Error != "" || len(row.Windows) == 0
 			if usage != nil {

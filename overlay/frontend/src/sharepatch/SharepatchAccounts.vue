@@ -4,7 +4,7 @@
       <div>
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white">账号概览</h2>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          只读展示容量、状态、用量窗口和最近使用，用量取最近记录。
+          只读展示容量、状态、用量窗口和最近使用。Codex 优先读取最近采样，过旧时限频补采。
           <span v-if="isAdmin">勾选「展示」后所有成员可见，新增账号默认展示。</span>
         </p>
       </div>
@@ -74,7 +74,7 @@
       </table>
     </div>
     <div class="flex items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
-      <span>{{ total }} 个账号<span v-if="updatedAt"> · 更新于 {{ formatDate(updatedAt) }}</span></span>
+      <span>{{ total }} 个账号<span v-if="updatedAt"> · 读取于 {{ formatDate(updatedAt) }}</span></span>
       <div class="flex items-center gap-3">
         <button class="btn btn-secondary" :disabled="page <= 1 || loading || savingId !== null" @click="load(page - 1)">上一页</button>
         <span>{{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }}</span>
