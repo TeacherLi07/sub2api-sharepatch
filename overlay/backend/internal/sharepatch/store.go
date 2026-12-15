@@ -114,6 +114,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 type Cycle struct {
 	ID        int64      `json:"id"`
+	PoolID    int64      `json:"pool_id"`
 	StartsAt  time.Time  `json:"starts_at"`
 	EndsAt    *time.Time `json:"ends_at,omitempty"`
 	AmountCNY string     `json:"amount_cny"`
@@ -149,20 +150,31 @@ type PeriodLedger struct {
 	Lines []BillLine `json:"lines"`
 }
 
-type Dashboard struct {
-	Active   bool            `json:"active"`
-	Timezone string          `json:"timezone"`
-	Current  *CurrentPreview `json:"current,omitempty"`
-	History  []PeriodLedger  `json:"history"`
+type Pool struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	IsDefault bool      `json:"is_default"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
-type userBalance struct {
+type PoolLedger struct {
+	Pool    Pool            `json:"pool"`
+	Current *CurrentPreview `json:"current,omitempty"`
+	History []PeriodLedger  `json:"history"`
+}
+
+type Dashboard struct {
+	Active   bool         `json:"active"`
+	Timezone string       `json:"timezone"`
+	Pools    []PoolLedger `json:"pools"`
+}
+
+type userUsage struct {
 	ID        int64
 	Email     string
 	Status    string
 	CreatedAt time.Time
-	Start     string
-	Current   string
+	USDUsage  string
 }
 
 type queryer interface {
@@ -170,20 +182,16 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func (s *Store) state(ctx context.Context) (bool, int64, string, error) {
+func (s *Store) state(ctx context.Context) (bool, string, error) {
 	var active bool
-	var cycleID sql.NullInt64
 	var timezone string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT active, current_cycle_id, timezone FROM sharepatch_state WHERE id = $1`, stateRowID,
-	).Scan(&active, &cycleID, &timezone)
+		`SELECT active, timezone FROM sharepatch_state WHERE id = $1`, stateRowID,
+	).Scan(&active, &timezone)
 	if err != nil {
-		return false, 0, "", err
+		return false, "", err
 	}
-	if cycleID.Valid {
-		return active, cycleID.Int64, timezone, nil
-	}
-	return active, 0, timezone, nil
+	return active, timezone, nil
 }
 
 func (s *Store) cycle(ctx context.Context, q queryer, cycleID int64) (*Cycle, error) {
@@ -191,9 +199,9 @@ func (s *Store) cycle(ctx context.Context, q queryer, cycleID int64) (*Cycle, er
 	var cents int64
 	var end sql.NullTime
 	err := q.QueryRowContext(ctx, `
-		SELECT id, starts_at, ends_at, amount_cents, status
+		SELECT id, pool_id, starts_at, ends_at, amount_cents, status
 		FROM sharepatch_cycles WHERE id = $1
-	`, cycleID).Scan(&cycle.ID, &cycle.StartsAt, &end, &cents, &cycle.Status)
+	`, cycleID).Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cents, &cycle.Status)
 	if err != nil {
 		return nil, err
 	}
@@ -204,26 +212,28 @@ func (s *Store) cycle(ctx context.Context, q queryer, cycleID int64) (*Cycle, er
 	return &cycle, nil
 }
 
-func (s *Store) loadUsers(ctx context.Context, q queryer, cycleID int64) ([]userBalance, error) {
-	query := `
+func (s *Store) loadCycleUsers(ctx context.Context, q queryer, cycleID int64) ([]userUsage, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT u.id, u.email, u.status, u.created_at,
-		       COALESCE(b.balance, 10000000.00000000)::text,
-		       u.balance::text
+		       (COALESCE(o.usd_usage, 0) + COALESCE((
+		           SELECT SUM(c.usd_amount)
+		           FROM sharepatch_usage_charges c
+		           WHERE c.cycle_id = $1 AND c.user_id = u.id
+		       ), 0))::text
 		FROM users u
-		LEFT JOIN sharepatch_boundaries b
-		  ON b.cycle_id = $1 AND b.boundary = 'start' AND b.user_id = u.id
+		LEFT JOIN sharepatch_cycle_openings o
+		  ON o.cycle_id = $1 AND o.user_id = u.id
 		WHERE u.deleted_at IS NULL
 		ORDER BY u.id
-	`
-	rows, err := q.QueryContext(ctx, query, cycleID)
+	`, cycleID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var users []userBalance
+	var users []userUsage
 	for rows.Next() {
-		var u userBalance
-		if err := rows.Scan(&u.ID, &u.Email, &u.Status, &u.CreatedAt, &u.Start, &u.Current); err != nil {
+		var u userUsage
+		if err := rows.Scan(&u.ID, &u.Email, &u.Status, &u.CreatedAt, &u.USDUsage); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -231,20 +241,8 @@ func (s *Store) loadUsers(ctx context.Context, q queryer, cycleID int64) ([]user
 	return users, rows.Err()
 }
 
-func usageUnits(user userBalance) (*big.Int, error) {
-	start, err := decimalUnits(user.Start)
-	if err != nil {
-		return nil, err
-	}
-	current, err := decimalUnits(user.Current)
-	if err != nil {
-		return nil, err
-	}
-	usage := new(big.Int).Sub(start, current)
-	if usage.Sign() < 0 {
-		return nil, fmt.Errorf("user %d balance increased during an active cycle", user.ID)
-	}
-	return usage, nil
+func usageUnits(user userUsage) (*big.Int, error) {
+	return decimalUnits(user.USDUsage)
 }
 
 func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, timezone string) (*CurrentPreview, error) {
@@ -252,7 +250,7 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 	if err != nil {
 		return nil, err
 	}
-	users, err := s.loadUsers(ctx, q, cycleID)
+	users, err := s.loadCycleUsers(ctx, q, cycleID)
 	if err != nil {
 		return nil, err
 	}
@@ -317,19 +315,36 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	active, cycleID, timezone, err := readState(ctx, tx)
+	active, timezone, err := readState(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	dashboard := &Dashboard{Active: active, Timezone: timezone, History: []PeriodLedger{}}
-	if active && cycleID > 0 {
-		dashboard.Current, err = s.currentPreview(ctx, tx, cycleID, timezone)
+	dashboard := &Dashboard{Active: active, Timezone: timezone, Pools: []PoolLedger{}}
+	if !active {
+		return dashboard, tx.Commit()
+	}
+	pools, err := loadPools(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	ledgerByPool := make(map[int64]int, len(pools))
+	for _, pool := range pools {
+		ledgerByPool[pool.ID] = len(dashboard.Pools)
+		dashboard.Pools = append(dashboard.Pools, PoolLedger{Pool: pool, History: []PeriodLedger{}})
+		var cycleID int64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT id FROM sharepatch_cycles
+			WHERE pool_id = $1 AND status = 'current'
+		`, pool.ID).Scan(&cycleID); err != nil {
+			return nil, err
+		}
+		dashboard.Pools[len(dashboard.Pools)-1].Current, err = s.currentPreview(ctx, tx, cycleID, timezone)
 		if err != nil {
 			return nil, err
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT c.id, c.starts_at, c.ends_at, c.amount_cents, c.status,
+		SELECT c.id, c.pool_id, c.starts_at, c.ends_at, c.amount_cents, c.status,
 		       l.user_id, l.email_snapshot, l.usd_usage::text,
 		       l.share_ratio::text, l.amount_cents
 		FROM sharepatch_cycles c
@@ -348,7 +363,7 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 		var line BillLine
 		var usage, ratio string
 		var lineCents int64
-		if err := rows.Scan(&cycle.ID, &cycle.StartsAt, &end, &cycleCents, &cycle.Status,
+		if err := rows.Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cycleCents, &cycle.Status,
 			&line.UserID, &line.Email, &usage, &ratio, &lineCents); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -365,13 +380,18 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 		}
 		line.SharePercent = ratioDecimal.Mul(decimal.NewFromInt(100)).StringFixed(8)
 		line.AmountCNY = formatCNY(lineCents)
+		poolIndex, ok := ledgerByPool[cycle.PoolID]
+		if !ok {
+			_ = rows.Close()
+			return nil, fmt.Errorf("settled cycle %d references an unknown billing pool", cycle.ID)
+		}
 		index, ok := periodIndex[cycle.ID]
 		if !ok {
-			index = len(dashboard.History)
+			index = len(dashboard.Pools[poolIndex].History)
 			periodIndex[cycle.ID] = index
-			dashboard.History = append(dashboard.History, PeriodLedger{Cycle: cycle, Lines: []BillLine{}})
+			dashboard.Pools[poolIndex].History = append(dashboard.Pools[poolIndex].History, PeriodLedger{Cycle: cycle, Lines: []BillLine{}})
 		}
-		dashboard.History[index].Lines = append(dashboard.History[index].Lines, line)
+		dashboard.Pools[poolIndex].History[index].Lines = append(dashboard.Pools[poolIndex].History[index].Lines, line)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -383,18 +403,14 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 	return dashboard, tx.Commit()
 }
 
-func readState(ctx context.Context, q queryer) (bool, int64, string, error) {
+func readState(ctx context.Context, q queryer) (bool, string, error) {
 	var active bool
-	var cycleID sql.NullInt64
 	var timezone string
 	err := q.QueryRowContext(ctx,
-		`SELECT active, current_cycle_id, timezone FROM sharepatch_state WHERE id = $1`, stateRowID,
-	).Scan(&active, &cycleID, &timezone)
+		`SELECT active, timezone FROM sharepatch_state WHERE id = $1`, stateRowID,
+	).Scan(&active, &timezone)
 	if err != nil {
-		return false, 0, "", err
+		return false, "", err
 	}
-	if cycleID.Valid {
-		return active, cycleID.Int64, timezone, nil
-	}
-	return active, 0, timezone, nil
+	return active, timezone, nil
 }

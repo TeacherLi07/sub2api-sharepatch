@@ -26,6 +26,8 @@ func TestSharepatchAccountRoutesRequireTheirAuthenticationMiddleware(t *testing.
 		{http.MethodGet, "/api/v1/sharepatch/accounts?include_hidden=true", http.StatusUnauthorized},
 		{http.MethodGet, "/api/v1/admin/sharepatch/accounts", http.StatusForbidden},
 		{http.MethodPut, "/api/v1/admin/sharepatch/accounts/1/visibility", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/admin/sharepatch/pools", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/admin/sharepatch/pools/2/settlements", http.StatusForbidden},
 	} {
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(test.method, test.path, strings.NewReader(`{"visible":true}`)))
@@ -33,7 +35,7 @@ func TestSharepatchAccountRoutesRequireTheirAuthenticationMiddleware(t *testing.
 			t.Fatalf("%s status=%d want=%d", test.path, recorder.Code, test.status)
 		}
 	}
-	if users != 1 || admins != 2 {
+	if users != 1 || admins != 4 {
 		t.Fatalf("authentication middleware bypassed: users=%d admins=%d", users, admins)
 	}
 }

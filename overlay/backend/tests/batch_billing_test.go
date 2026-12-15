@@ -14,6 +14,7 @@ import (
 )
 
 func TestPostgresBatchBillingWithSharepatch(t *testing.T) {
+	sharepatch.EnableUnifiedBillingRequirement()
 	ctx, db := sharepatch.OpenPostgresTestFixture(t)
 	// Reuse the physical connection to catch any marker leaking past commit.
 	db.SetMaxOpenConns(1)
@@ -29,13 +30,17 @@ func TestPostgresBatchBillingWithSharepatch(t *testing.T) {
 	`).Scan(&userID))
 	store, err := sharepatch.NewStore(ctx, db)
 	require.NoError(t, err)
+	var accountID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts DEFAULT VALUES RETURNING id`).Scan(&accountID))
 	_, err = store.Activate(ctx, time.Now().Add(-time.Hour), 100, true)
 	require.NoError(t, err)
+	var poolID int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM sharepatch_pools WHERE is_default`).Scan(&poolID))
 
 	repo := repository.NewUsageBillingRepository(nil, db)
 	commands := []*service.UsageBillingCommand{
-		{RequestID: "batch-first", APIKeyID: 1, UserID: userID, BalanceCost: 0.10000001},
-		{RequestID: "batch-second", APIKeyID: 1, UserID: userID, BalanceCost: 0.20000002},
+		{RequestID: "batch-first", APIKeyID: 1, UserID: userID, AccountID: accountID, BalanceCost: 0.10000001},
+		{RequestID: "batch-second", APIKeyID: 1, UserID: userID, AccountID: accountID, BalanceCost: 0.20000002},
 	}
 	outcomes, err := repo.ApplyBatch(ctx, commands)
 	require.NoError(t, err)
@@ -58,7 +63,7 @@ func TestPostgresBatchBillingWithSharepatch(t *testing.T) {
 	_, err = db.ExecContext(ctx, `UPDATE users SET balance = balance - 1 WHERE id = $1`, userID)
 	require.ErrorContains(t, err, "sharepatch permits only metered billing deductions")
 
-	bill, err := store.Settle(ctx, "batch-cycle")
+	bill, err := store.Settle(ctx, poolID, "batch-cycle")
 	require.NoError(t, err)
 	require.Len(t, bill.Lines, 1)
 	require.Equal(t, "0.30000003", bill.Lines[0].USDUsage)

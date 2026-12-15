@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,7 +49,7 @@ func (h *Handler) Dashboard(c *gin.Context) {
 		response.Error(c, http.StatusInternalServerError, "failed to load shared billing dashboard")
 		return
 	}
-	sharepatchLogger.Debug("dashboard loaded", "active", dashboard.Active, "history_count", len(dashboard.History))
+	sharepatchLogger.Debug("dashboard loaded", "active", dashboard.Active, "pool_count", len(dashboard.Pools))
 	response.Success(c, dashboard)
 }
 
@@ -59,7 +60,7 @@ func (h *Handler) AdminStatus(c *gin.Context) {
 		response.Error(c, http.StatusInternalServerError, "failed to load shared billing status")
 		return
 	}
-	sharepatchLogger.Debug("admin dashboard loaded", "active", dashboard.Active, "history_count", len(dashboard.History))
+	sharepatchLogger.Debug("admin dashboard loaded", "active", dashboard.Active, "pool_count", len(dashboard.Pools))
 	response.Success(c, dashboard)
 }
 
@@ -127,6 +128,19 @@ type amountRequest struct {
 }
 
 func (h *Handler) SetCurrentAmount(c *gin.Context) {
+	h.setCurrentAmount(c, 0)
+}
+
+func (h *Handler) SetPoolCurrentAmount(c *gin.Context) {
+	poolID, ok := parsePositiveID(c.Param("pool_id"))
+	if !ok {
+		response.BadRequest(c, "invalid billing pool ID")
+		return
+	}
+	h.setCurrentAmount(c, poolID)
+}
+
+func (h *Handler) setCurrentAmount(c *gin.Context, poolID int64) {
 	if !h.standardBilling {
 		sharepatchLogger.Warn("cycle amount update rejected outside standard billing mode")
 		response.Error(c, http.StatusConflict, "shared billing requires standard mode")
@@ -142,30 +156,102 @@ func (h *Handler) SetCurrentAmount(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	cycle, err := h.store.SetCurrentAmount(c.Request.Context(), cents)
+	if poolID == 0 {
+		var err error
+		poolID, err = h.store.defaultPoolID(c.Request.Context(), h.store.db)
+		if err != nil {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+	}
+	cycle, err := h.store.SetCurrentAmount(c.Request.Context(), poolID, cents)
 	if err != nil {
 		sharepatchLogger.Error("cycle amount update failed", "error", safeSharepatchError(err))
 		response.Error(c, http.StatusConflict, err.Error())
 		return
 	}
-	sharepatchLogger.Info("cycle amount updated", "cycle_id", cycle.ID)
+	sharepatchLogger.Info("cycle amount updated", "pool_id", cycle.PoolID, "cycle_id", cycle.ID)
 	response.Success(c, cycle)
 }
 
 func (h *Handler) Settle(c *gin.Context) {
+	h.settle(c, 0)
+}
+
+func (h *Handler) SettlePool(c *gin.Context) {
+	poolID, ok := parsePositiveID(c.Param("pool_id"))
+	if !ok {
+		response.BadRequest(c, "invalid billing pool ID")
+		return
+	}
+	h.settle(c, poolID)
+}
+
+func (h *Handler) settle(c *gin.Context, poolID int64) {
 	if !h.standardBilling {
 		sharepatchLogger.Warn("settlement rejected outside standard billing mode")
 		response.Error(c, http.StatusConflict, "shared billing requires standard mode")
 		return
 	}
-	ledger, err := h.store.Settle(c.Request.Context(), c.GetHeader("Idempotency-Key"))
+	if poolID == 0 {
+		var err error
+		poolID, err = h.store.defaultPoolID(c.Request.Context(), h.store.db)
+		if err != nil {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+	}
+	ledger, err := h.store.Settle(c.Request.Context(), poolID, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		sharepatchLogger.Error("settlement failed", "error", safeSharepatchError(err))
 		response.Error(c, http.StatusConflict, err.Error())
 		return
 	}
-	sharepatchLogger.Info("settlement completed", "cycle_id", ledger.Cycle.ID, "line_count", len(ledger.Lines))
+	sharepatchLogger.Info("settlement completed", "pool_id", poolID, "cycle_id", ledger.Cycle.ID, "line_count", len(ledger.Lines))
 	response.Success(c, ledger)
+}
+
+func (h *Handler) Pools(c *gin.Context) {
+	pools, err := h.store.Pools(c.Request.Context())
+	if err != nil {
+		sharepatchLogger.Error("billing pools request failed", "error", safeSharepatchError(err))
+		response.Error(c, http.StatusInternalServerError, "failed to load billing pools")
+		return
+	}
+	response.Success(c, pools)
+}
+
+func (h *Handler) CreatePool(c *gin.Context) {
+	if !h.standardBilling {
+		response.Error(c, http.StatusConflict, "shared billing requires standard mode")
+		return
+	}
+	var req struct {
+		Name     string `json:"name" binding:"required"`
+		TotalCNY string `json:"total_cny" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "name and total_cny are required")
+		return
+	}
+	cents, err := checkAmountString(req.TotalCNY)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	pool, err := h.store.CreatePool(c.Request.Context(), req.Name, cents)
+	if err != nil {
+		sharepatchLogger.Warn("billing pool creation failed", "error", safeSharepatchError(err))
+		response.Error(c, http.StatusConflict, err.Error())
+		return
+	}
+	sharepatchLogger.Info("billing pool created", "pool_id", pool.ID, "name", pool.Name)
+	response.Success(c, pool)
+}
+
+func parsePositiveID(raw string) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return id, err == nil && id > 0
 }
 
 func parseActivationRequest(req activationRequest) (time.Time, int64, error) {

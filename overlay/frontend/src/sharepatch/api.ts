@@ -2,6 +2,7 @@ import { apiClient } from '@/api/client'
 
 export interface SharepatchCycle {
   id: number
+  pool_id: number
   starts_at: string
   ends_at?: string
   amount_cny: string
@@ -36,11 +37,23 @@ export interface SharepatchPeriod {
   lines: SharepatchLine[]
 }
 
+export interface SharepatchPool {
+  id: number
+  name: string
+  is_default: boolean
+  created_at: string
+}
+
+export interface SharepatchPoolLedger {
+  pool: SharepatchPool
+  current?: SharepatchPreview
+  history: SharepatchPeriod[]
+}
+
 export interface SharepatchDashboard {
   active: boolean
   timezone: string
-  current?: SharepatchPreview
-  history: SharepatchPeriod[]
+  pools: SharepatchPoolLedger[]
 }
 
 export interface SharepatchBlocker {
@@ -71,6 +84,10 @@ export interface SharepatchActivationPreview {
 }
 
 export const sharepatchAPI = {
+  getPools: async () => {
+    const response = await apiClient.get<SharepatchPool[]>('/admin/sharepatch/pools')
+    return response.data
+  },
   getDashboard: async () => {
     const response = await apiClient.get<SharepatchDashboard>('/sharepatch/dashboard')
     return response.data
@@ -94,12 +111,16 @@ export const sharepatchAPI = {
     })
     return response.data
   },
-  setCurrentAmount: async (totalCNY: string) => {
-    const response = await apiClient.put<SharepatchCycle>('/admin/sharepatch/current-amount', { total_cny: totalCNY })
+  createPool: async (name: string, totalCNY: string) => {
+    const response = await apiClient.post<SharepatchPool>('/admin/sharepatch/pools', { name, total_cny: totalCNY })
     return response.data
   },
-  settle: async (idempotencyKey: string) => {
-    const response = await apiClient.post<SharepatchPeriod>('/admin/sharepatch/settlements', undefined, {
+  setCurrentAmount: async (poolID: number, totalCNY: string) => {
+    const response = await apiClient.put<SharepatchCycle>(`/admin/sharepatch/pools/${poolID}/current-amount`, { total_cny: totalCNY })
+    return response.data
+  },
+  settle: async (poolID: number, idempotencyKey: string) => {
+    const response = await apiClient.post<SharepatchPeriod>(`/admin/sharepatch/pools/${poolID}/settlements`, undefined, {
       headers: { 'Idempotency-Key': idempotencyKey },
     })
     return response.data

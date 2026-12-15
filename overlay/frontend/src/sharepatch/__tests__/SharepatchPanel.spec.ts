@@ -11,14 +11,17 @@ function dashboard(): SharepatchDashboard {
   return {
     active: true,
     timezone: 'Asia/Shanghai',
-    current: {
-      cycle: { id: 1, starts_at: '2026-01-31T06:15:00Z', amount_cny: '300.00', status: 'current' },
-      as_of: '2026-02-01T06:15:00Z',
-      estimated_ends_at: '2026-02-28T06:15:00Z',
-      total_usd: '1.00000000',
-      lines: [{ user_id: 1, email: 'member@example.test', usd_usage: '1.00000000', share_percent: '100.00000000', amount_cny: '300.00', prorated_amount_cny: '10.71' }],
-    },
-    history: [],
+    pools: [{
+      pool: { id: 1, name: 'GPT', is_default: true, created_at: '2026-01-01T00:00:00Z' },
+      current: {
+        cycle: { id: 1, pool_id: 1, starts_at: '2026-01-31T06:15:00Z', amount_cny: '300.00', status: 'current' },
+        as_of: '2026-02-01T06:15:00Z',
+        estimated_ends_at: '2026-02-28T06:15:00Z',
+        total_usd: '1.00000000',
+        lines: [{ user_id: 1, email: 'member@example.test', usd_usage: '1.00000000', share_percent: '100.00000000', amount_cny: '300.00', prorated_amount_cny: '10.71' }],
+      },
+      history: [],
+    }],
   }
 }
 
@@ -60,13 +63,14 @@ describe('shared billing estimates', () => {
 
   it('shows placeholders for both zero-usage estimates and retains historical amounts', async () => {
     const data = dashboard()
-    data.current!.total_usd = '0.00000000'
-    const line = data.current!.lines[0]!
+    const current = data.pools[0]!.current!
+    current.total_usd = '0.00000000'
+    const line = current.lines[0]!
     line.usd_usage = '0.00000000'
     line.share_percent = '0.00000000'
     line.amount_cny = null
     line.prorated_amount_cny = null
-    data.history = [{ cycle: { ...data.current!.cycle!, id: 0, ends_at: data.current!.cycle!.starts_at, status: 'settled' }, lines: [{ ...line, amount_cny: '300.00' }] }]
+    data.pools[0]!.history = [{ cycle: { ...current.cycle!, id: 0, ends_at: current.cycle!.starts_at, status: 'settled' }, lines: [{ ...line, amount_cny: '300.00' }] }]
     vi.mocked(sharepatchAPI.getDashboard).mockResolvedValue(data)
     wrapper = mount(SharepatchPanel)
     await flushPromises()
@@ -80,8 +84,8 @@ describe('shared billing estimates', () => {
   it('refreshes estimates from the same snapshot and spans all five columns for no members', async () => {
     const data = dashboard()
     const updated = dashboard()
-    updated.current!.as_of = updated.current!.estimated_ends_at
-    updated.current!.lines[0]!.prorated_amount_cny = '300.00'
+    updated.pools[0]!.current!.as_of = updated.pools[0]!.current!.estimated_ends_at
+    updated.pools[0]!.current!.lines[0]!.prorated_amount_cny = '300.00'
     vi.mocked(sharepatchAPI.getDashboard).mockResolvedValueOnce(data).mockResolvedValueOnce(updated)
     wrapper = mount(SharepatchPanel)
     await flushPromises()
@@ -90,10 +94,34 @@ describe('shared billing estimates', () => {
     const cells = wrapper.findAll('tbody tr')[0]!.findAll('td')
     expect(cells[3]!.text()).toBe(cells[4]!.text())
     const empty = dashboard()
-    empty.current!.lines = []
+    empty.pools[0]!.current!.lines = []
     vi.mocked(sharepatchAPI.getDashboard).mockResolvedValueOnce(empty)
     await wrapper.get('button').trigger('click')
     await flushPromises()
     expect(wrapper.get('tbody td').attributes('colspan')).toBe('5')
+  })
+
+  it('keeps each pool preview and amount independent', async () => {
+    const data = dashboard()
+    data.pools.push({
+      pool: { id: 2, name: 'Claude', is_default: false, created_at: '2026-02-01T00:00:00Z' },
+      current: {
+        cycle: { id: 2, pool_id: 2, starts_at: '2026-02-01T00:00:00Z', amount_cny: '200.00', status: 'current' },
+        as_of: '2026-02-10T00:00:00Z',
+        estimated_ends_at: '2026-03-01T00:00:00Z',
+        total_usd: '2.00000000',
+        lines: [{ user_id: 1, email: 'member@example.test', usd_usage: '2.00000000', share_percent: '100.00000000', amount_cny: '200.00', prorated_amount_cny: '64.29' }],
+      },
+      history: [],
+    })
+    vi.mocked(sharepatchAPI.getDashboard).mockResolvedValue(data)
+    wrapper = mount(SharepatchPanel)
+    await flushPromises()
+    const claude = wrapper.findAll('button').find((button) => button.text().includes('Claude'))
+    expect(claude).toBeDefined()
+    await claude!.trigger('click')
+    expect(wrapper.text()).toContain('Claude ·')
+    expect(wrapper.text()).toContain('¥200.00')
+    expect(wrapper.findAll('tbody tr')[0]!.text()).toContain('$2.00')
   })
 })

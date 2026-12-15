@@ -52,7 +52,7 @@ func OpenPostgresTestFixture(t *testing.T) (context.Context, *sql.DB) {
 	}
 	db := serviceDB
 	fixture := []string{
-		`CREATE TABLE accounts (id BIGSERIAL PRIMARY KEY, deleted_at TIMESTAMPTZ)`,
+		`CREATE TABLE accounts (id BIGSERIAL PRIMARY KEY, deleted_at TIMESTAMPTZ, extra JSONB NOT NULL DEFAULT '{}'::jsonb)`,
 		`CREATE TABLE users (
 		id BIGSERIAL PRIMARY KEY, email TEXT NOT NULL, status TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), deleted_at TIMESTAMPTZ,
@@ -96,6 +96,10 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var poolAccountID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO accounts DEFAULT VALUES RETURNING id`).Scan(&poolAccountID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO usage_logs (user_id, billing_type, actual_cost, created_at)
 		VALUES ($1, 0, 0.125000005, clock_timestamp())
@@ -124,8 +128,8 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sharepatch_schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 2 {
-		t.Fatalf("migration rows = %d, want exactly two", migrationCount)
+	if migrationCount != 3 {
+		t.Fatalf("migration rows = %d, want exactly three", migrationCount)
 	}
 	startsAt := time.Now().UTC().Add(-time.Hour)
 	if _, err := db.ExecContext(ctx, `INSERT INTO usage_cleanup_tasks (status) VALUES ('pending')`); err != nil {
@@ -174,6 +178,10 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	if _, err := store.Activate(ctx, startsAt, 1, true); err != nil {
 		t.Fatal(err)
 	}
+	defaultPoolID, err := store.defaultPoolID(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.Activate(ctx, startsAt, 1, true); err == nil {
 		t.Fatal("repeat activation unexpectedly succeeded")
 	}
@@ -199,6 +207,13 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET balance = balance - 0.00000001 WHERE id = $1`, firstUser); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := RecordBalanceUsageBatch(ctx, tx, "0.00000001", []BalanceUsage{{
+		UserID: firstUser, AccountID: poolAccountID, APIKeyID: 10,
+		RequestID: "lifecycle-first", USDAmount: "0.00000001",
+	}}); err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
@@ -245,18 +260,25 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 		_ = billingTx.Rollback()
 		t.Fatal(err)
 	}
+	if err := RecordBalanceUsageBatch(ctx, billingTx, "0.50000000", []BalanceUsage{{
+		UserID: firstUser, AccountID: poolAccountID, APIKeyID: 10,
+		RequestID: "lifecycle-concurrent", USDAmount: "0.50000000",
+	}}); err != nil {
+		_ = billingTx.Rollback()
+		t.Fatal(err)
+	}
 	type settlementResult struct {
 		ledger *PeriodLedger
 		err    error
 	}
 	results := make(chan settlementResult, 2)
 	go func() {
-		ledger, err := store.Settle(ctx, "cycle-one")
+		ledger, err := store.Settle(ctx, defaultPoolID, "cycle-one")
 		results <- settlementResult{ledger: ledger, err: err}
 	}()
 	time.Sleep(50 * time.Millisecond)
 	go func() {
-		ledger, err := store.Settle(ctx, "cycle-one")
+		ledger, err := store.Settle(ctx, defaultPoolID, "cycle-one")
 		results <- settlementResult{ledger: ledger, err: err}
 	}()
 	time.Sleep(50 * time.Millisecond)
@@ -285,21 +307,22 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dashboard.History) == 0 || dashboard.History[0].Lines[0].Email != "first@example.test" {
-		t.Fatalf("historical bill did not preserve the email snapshot: %#v", dashboard.History)
+	if len(dashboard.Pools) != 1 || len(dashboard.Pools[0].History) == 0 || dashboard.Pools[0].History[0].Lines[0].Email != "first@example.test" {
+		t.Fatalf("historical bill did not preserve the email snapshot: %#v", dashboard.Pools)
 	}
-	if dashboard.Current == nil || dashboard.Current.AsOf.IsZero() || dashboard.Current.EstimatedEndsAt.IsZero() {
-		t.Fatalf("current estimate timing is missing: %#v", dashboard.Current)
+	current := dashboard.Pools[0].Current
+	if current == nil || current.AsOf.IsZero() || current.EstimatedEndsAt.IsZero() {
+		t.Fatalf("current estimate timing is missing: %#v", current)
 	}
-	for _, line := range dashboard.Current.Lines {
+	for _, line := range current.Lines {
 		if line.AmountCNY != nil || line.ProratedAmountCNY != nil {
 			t.Fatalf("zero-usage current amounts must be null: %#v", line)
 		}
 	}
-	if _, err := store.SetCurrentAmount(ctx, 5); err != nil {
+	if _, err := store.SetCurrentAmount(ctx, defaultPoolID, 5); err != nil {
 		t.Fatal(err)
 	}
-	zeroUsageBill, err := store.Settle(ctx, "cycle-two")
+	zeroUsageBill, err := store.Settle(ctx, defaultPoolID, "cycle-two")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +354,7 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	}
 	registrationResult := make(chan settlementResult, 1)
 	go func() {
-		ledger, err := store.Settle(ctx, "cycle-three-registration")
+		ledger, err := store.Settle(ctx, defaultPoolID, "cycle-three-registration")
 		registrationResult <- settlementResult{ledger: ledger, err: err}
 	}()
 	waitForUserShareLockWait(t, ctx, db)
@@ -360,7 +383,7 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	}
 	deletionResult := make(chan settlementResult, 1)
 	go func() {
-		ledger, err := store.Settle(ctx, "cycle-four-deletion")
+		ledger, err := store.Settle(ctx, defaultPoolID, "cycle-four-deletion")
 		deletionResult <- settlementResult{ledger: ledger, err: err}
 	}()
 	waitForUserShareLockWait(t, ctx, db)

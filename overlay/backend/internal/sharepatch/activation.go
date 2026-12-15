@@ -44,6 +44,14 @@ type backfillUser struct {
 	createdAt time.Time
 }
 
+type currentRosterUser struct {
+	ID        int64
+	Email     string
+	Status    string
+	CreatedAt time.Time
+	Balance   string
+}
+
 func (s *Store) PreviewActivation(ctx context.Context, startsAt time.Time, amountCents int64) (*ActivationPreview, error) {
 	if amountCents < 0 {
 		return nil, errors.New("CNY total must be nonnegative")
@@ -53,7 +61,7 @@ func (s *Store) PreviewActivation(ctx context.Context, startsAt time.Time, amoun
 		return nil, err
 	}
 	defer tx.Rollback()
-	active, _, _, err := readState(ctx, tx)
+	active, _, err := readState(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +157,19 @@ func (s *Store) Activate(ctx context.Context, startsAt time.Time, amountCents in
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('sharepatch.initializing', 'on', TRUE)`); err != nil {
 		return nil, err
 	}
+	var poolID int64
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO sharepatch_pools (name, is_default)
+		VALUES ('GPT', TRUE)
+		RETURNING id
+	`).Scan(&poolID); err != nil {
+		return nil, err
+	}
 	var cycleID int64
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO sharepatch_cycles (starts_at, amount_cents, status)
-		VALUES ($1, $2, 'current') RETURNING id
-	`, startsAt.UTC(), amountCents).Scan(&cycleID); err != nil {
+		INSERT INTO sharepatch_cycles (pool_id, starts_at, amount_cents, status)
+		VALUES ($1, $2, $3, 'current') RETURNING id
+	`, poolID, startsAt.UTC(), amountCents).Scan(&cycleID); err != nil {
 		return nil, err
 	}
 	meter := decimal.RequireFromString(meterStart)
@@ -172,6 +188,19 @@ func (s *Store) Activate(ctx context.Context, startsAt time.Time, amountCents in
 			`, cycleID, user.UserID, user.Email, user.Status, user.createdAt, meterStart, cutoff); err != nil {
 			return nil, err
 		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sharepatch_cycle_openings (cycle_id, user_id, usd_usage)
+			VALUES ($1, $2, $3::numeric)
+		`, cycleID, user.UserID, unitsDecimal(user.units)); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sharepatch_account_pools (account_id, pool_id)
+		SELECT id, $1 FROM accounts
+		ON CONFLICT (account_id) DO NOTHING
+	`, poolID); err != nil {
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sharepatch_state SET active = TRUE, current_cycle_id = $1, activated_at = $2
@@ -358,7 +387,7 @@ func lockedBackfillUsers(ctx context.Context, tx *sql.Tx, preview *ActivationPre
 		base.Status = current.Status
 		base.createdAt = current.CreatedAt
 		base.CreatedAt = current.CreatedAt.UTC().Format(time.RFC3339Nano)
-		base.BalanceNow = current.Current
+		base.BalanceNow = current.Balance
 		base.USDUsage = unitsDecimal(base.units)
 		base.BalanceAfter = decimal.RequireFromString(meterStart).
 			Sub(decimal.NewFromBigInt(base.units, -8)).StringFixed(8)
@@ -382,7 +411,7 @@ func lockedBackfillUsers(ctx context.Context, tx *sql.Tx, preview *ActivationPre
 	return result, nil
 }
 
-func loadCurrentRoster(ctx context.Context, q queryer) ([]userBalance, error) {
+func loadCurrentRoster(ctx context.Context, q queryer) ([]currentRosterUser, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT id, email, status, created_at, balance::text
 		FROM users WHERE deleted_at IS NULL ORDER BY id
@@ -391,10 +420,10 @@ func loadCurrentRoster(ctx context.Context, q queryer) ([]userBalance, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var users []userBalance
+	var users []currentRosterUser
 	for rows.Next() {
-		var user userBalance
-		if err := rows.Scan(&user.ID, &user.Email, &user.Status, &user.CreatedAt, &user.Current); err != nil {
+		var user currentRosterUser
+		if err := rows.Scan(&user.ID, &user.Email, &user.Status, &user.CreatedAt, &user.Balance); err != nil {
 			return nil, err
 		}
 		users = append(users, user)

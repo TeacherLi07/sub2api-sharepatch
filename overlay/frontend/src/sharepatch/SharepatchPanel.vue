@@ -3,11 +3,12 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white">共同账单</h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          按本周期实际扣除的 USD 用量占比分摊管理员设置的 CNY 总额。
-        </p>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">每个池独立记录账号的 USD 用量，按本池用量占比分摊该池的 CNY 总额。</p>
       </div>
-      <button class="btn btn-secondary" :disabled="loading" @click="loadDashboard">刷新</button>
+      <div class="flex flex-wrap gap-2">
+        <button v-if="isAdmin && dashboard?.active" class="btn btn-secondary" :disabled="busy" @click="showCreatePool = !showCreatePool">新建池</button>
+        <button class="btn btn-secondary" :disabled="loading" @click="loadDashboard">刷新</button>
+      </div>
     </div>
 
     <div v-if="error" class="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">{{ error }}</div>
@@ -20,118 +21,100 @@
         <p class="mt-1 text-sm text-amber-800 dark:text-amber-300">网关请求目前暂停。管理员完成首次回填和检查后会开放计费。</p>
       </div>
 
-      <template v-else-if="dashboard.current?.cycle">
-        <div class="grid gap-3 sm:grid-cols-3">
-          <div class="rounded-lg bg-gray-50 p-4 dark:bg-gray-700/50">
-            <p class="text-xs text-gray-500 dark:text-gray-400">当前周期</p>
-            <p class="mt-1 font-medium text-gray-900 dark:text-white">{{ formatDate(dashboard.current.cycle.starts_at) }} 起</p>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">自然月预计结束：{{ formatDate(dashboard.current.estimated_ends_at) }}</p>
-          </div>
-          <div class="rounded-lg bg-gray-50 p-4 dark:bg-gray-700/50">
-            <p class="text-xs text-gray-500 dark:text-gray-400">全体 USD 用量</p>
-            <p class="mt-1 font-mono text-gray-900 dark:text-white">${{ formatTwoDecimals(dashboard.current.total_usd) }}</p>
-          </div>
-          <div class="rounded-lg bg-gray-50 p-4 dark:bg-gray-700/50">
-            <p class="text-xs text-gray-500 dark:text-gray-400">本周期 CNY 总额</p>
-            <p class="mt-1 font-mono text-gray-900 dark:text-white">¥{{ dashboard.current.cycle.amount_cny }}</p>
-          </div>
-        </div>
+      <template v-else>
+        <form v-if="isAdmin && showCreatePool" class="grid gap-3 rounded-lg border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900 dark:bg-blue-900/10 sm:grid-cols-[1fr_12rem_auto]" @submit.prevent="createPool">
+          <label class="text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">池名称</span><input v-model="newPoolName" class="input w-full" maxlength="64" placeholder="例如：Claude 共享账号" /></label>
+          <label class="text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">首期 CNY 总额</span><input v-model="newPoolAmount" class="input w-full" inputmode="decimal" placeholder="0.00" /></label>
+          <button class="btn btn-primary self-end" :disabled="busy || !newPoolName.trim() || !validCNY(newPoolAmount)" type="submit">创建并开始周期</button>
+          <p class="text-xs text-gray-500 dark:text-gray-400 sm:col-span-3">新池从创建时开始第一个周期。全部用户自动参加；尚未归入该池的账号不会产生本池用量。</p>
+        </form>
 
-        <div v-if="isAdmin" class="rounded-lg border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900 dark:bg-blue-900/10">
-          <h3 class="font-medium text-gray-900 dark:text-white">管理员结算</h3>
-          <div class="mt-3 flex flex-wrap items-end gap-3">
-            <label class="min-w-44 flex-1 text-sm">
-              <span class="mb-1 block text-gray-600 dark:text-gray-300">本周期 CNY 总额</span>
-              <input v-model="amountCNY" class="input w-full" inputmode="decimal" placeholder="0.00" />
-            </label>
-            <button class="btn btn-secondary" :disabled="busy || !validCNY(amountCNY)" @click="saveAmount">保存总额</button>
-            <button class="btn btn-primary" :disabled="busy" @click="settle">结算并开启下一周期</button>
+        <div v-if="dashboard.pools.length" class="flex flex-wrap gap-2">
+          <button v-for="entry in dashboard.pools" :key="entry.pool.id" type="button" :class="['rounded-lg border px-3 py-2 text-left text-sm transition-colors', entry.pool.id === selectedPoolID ? 'border-primary-400 bg-primary-50 text-primary-700 dark:border-primary-600 dark:bg-primary-900/20 dark:text-primary-300' : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-700/50']" @click="selectPool(entry.pool.id)">
+            <span class="font-medium">{{ entry.pool.name }}</span>
+            <span v-if="entry.current?.cycle" class="ml-2 font-mono text-xs">¥{{ entry.current.cycle.amount_cny }}</span>
+          </button>
+        </div>
+        <p v-else class="rounded-lg border border-dashed border-gray-300 p-5 text-center text-sm text-gray-500 dark:border-gray-700">当前没有分摊池。</p>
+
+        <template v-if="selectedPool?.current?.cycle">
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div class="rounded-lg bg-gray-50 p-4 dark:bg-gray-700/50">
+              <p class="text-xs text-gray-500 dark:text-gray-400">当前周期</p>
+              <p class="mt-1 font-medium text-gray-900 dark:text-white">{{ selectedPool.pool.name }} · {{ formatDate(selectedPool.current.cycle.starts_at) }} 起</p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">自然月预计结束：{{ formatDate(selectedPool.current.estimated_ends_at) }}</p>
+            </div>
+            <div class="rounded-lg bg-gray-50 p-4 dark:bg-gray-700/50">
+              <p class="text-xs text-gray-500 dark:text-gray-400">本池 USD 用量</p>
+              <p class="mt-1 font-mono text-gray-900 dark:text-white">${{ formatTwoDecimals(selectedPool.current.total_usd) }}</p>
+            </div>
+            <div class="rounded-lg bg-gray-50 p-4 dark:bg-gray-700/50">
+              <p class="text-xs text-gray-500 dark:text-gray-400">本周期 CNY 总额</p>
+              <p class="mt-1 font-mono text-gray-900 dark:text-white">¥{{ selectedPool.current.cycle.amount_cny }}</p>
+            </div>
           </div>
-          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">结算会锁定当前余额边界并固化全员账单，下一周期默认继承本周期总额。</p>
-        </div>
 
-        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-          <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
-            <thead class="bg-gray-50 text-left text-xs uppercase text-gray-500 dark:bg-gray-700/60 dark:text-gray-300">
-              <tr>
-                <th class="px-4 py-3">成员</th>
-                <th class="px-4 py-3 text-right">USD 用量</th>
-                <th class="px-4 py-3 text-right">用量占比</th>
-                <th class="whitespace-nowrap px-4 py-3 text-right">
-                  预估已消费（元）<HelpTooltip width-class="w-80" content="（个人用量 ÷ 全体用量 ）×（周期已过时长 ÷ 自然月周期时长）× 周期总额。假设总额随时间均匀发生，按当前用量占比分摊截至数据时间的折算总额，仅供费用参考。" />
-                </th>
-                <th class="whitespace-nowrap px-4 py-3 text-right">
-                  预估总均摊（元）<HelpTooltip content="个人用量 ÷ 全体用量 × 周期总额。表示按当前用量占比分摊整月总额的预计负担；周期初期较高" />
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
-              <tr v-for="line in dashboard.current.lines" :key="line.user_id">
-                <td class="px-4 py-3 text-gray-900 dark:text-white">{{ line.email }}</td>
-                <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">${{ formatTwoDecimals(line.usd_usage) }}</td>
-                <td class="px-4 py-3 text-right text-gray-700 dark:text-gray-200">{{ formatTwoDecimals(line.share_percent) }}%</td>
-                <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.prorated_amount_cny === null ? '—' : `¥${line.prorated_amount_cny}` }}</td>
-                <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.amount_cny === null ? '—' : `¥${line.amount_cny}` }}</td>
-              </tr>
-              <tr v-if="dashboard.current.lines.length === 0"><td colspan="5" class="px-4 py-5 text-center text-gray-500">当前没有参与成员</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="text-xs text-gray-500 dark:text-gray-400">数据时间：{{ formatDate(dashboard.current.as_of) }}（{{ dashboard.timezone }}）。刷新后更新用量与时间折算；实际结算时间由管理员决定。</p>
-      </template>
+          <div v-if="isAdmin" class="rounded-lg border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900 dark:bg-blue-900/10">
+            <h3 class="font-medium text-gray-900 dark:text-white">管理员结算 · {{ selectedPool.pool.name }}</h3>
+            <div class="mt-3 flex flex-wrap items-end gap-3">
+              <label class="min-w-44 flex-1 text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">本周期 CNY 总额</span><input v-model="amountCNY" class="input w-full" inputmode="decimal" placeholder="0.00" /></label>
+              <button class="btn btn-secondary" :disabled="busy || !validCNY(amountCNY)" @click="saveAmount">保存总额</button>
+              <button class="btn btn-primary" :disabled="busy" @click="settle">结算本池并开启下一周期</button>
+            </div>
+            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">结算只固化本池当前周期的全部用户账单，其他池仍保持原周期。下一周期默认继承本池总额。</p>
+          </div>
 
-      <div v-if="dashboard.history.length" class="space-y-3">
-        <h3 class="font-medium text-gray-900 dark:text-white">历史结算账单</h3>
-        <details v-for="period in dashboard.history" :key="period.cycle.id" class="rounded-lg border border-gray-200 dark:border-gray-700">
-          <summary class="cursor-pointer px-4 py-3 text-sm text-gray-800 dark:text-gray-100">
-            {{ formatDate(period.cycle.starts_at) }} – {{ period.cycle.ends_at ? formatDate(period.cycle.ends_at) : '' }}
-            <span class="ml-2 font-mono">总额 ¥{{ period.cycle.amount_cny }}</span>
-          </summary>
-          <div class="overflow-x-auto border-t border-gray-200 dark:border-gray-700">
-            <table class="min-w-full divide-y divide-gray-100 text-sm dark:divide-gray-700">
-              <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-700/60 dark:text-gray-300">
-                <tr><th class="px-4 py-2">成员快照</th><th class="px-4 py-2 text-right">USD 用量</th><th class="px-4 py-2 text-right">占比</th><th class="px-4 py-2 text-right">最终 CNY</th></tr>
+          <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+            <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
+              <thead class="bg-gray-50 text-left text-xs uppercase text-gray-500 dark:bg-gray-700/60 dark:text-gray-300">
+                <tr>
+                  <th class="px-4 py-3">成员</th>
+                  <th class="px-4 py-3 text-right">USD 用量</th>
+                  <th class="px-4 py-3 text-right">用量占比</th>
+                  <th class="whitespace-nowrap px-4 py-3 text-right">预估已消费（元）<HelpTooltip width-class="w-80" content="（个人用量 ÷ 全体用量 ）×（周期已过时长 ÷ 自然月周期时长）× 周期总额。假设总额随时间均匀发生，按当前用量占比分摊截至数据时间的折算总额，仅供费用参考。" /></th>
+                  <th class="whitespace-nowrap px-4 py-3 text-right">预估总均摊（元）<HelpTooltip content="个人用量 ÷ 全体用量 × 周期总额。表示按当前用量占比分摊整月总额的预计负担；周期初期较高" /></th>
+                </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
-                <tr v-for="line in period.lines" :key="line.user_id">
-                  <td class="px-4 py-2 text-gray-800 dark:text-gray-100">{{ line.email }}</td>
-                  <td class="px-4 py-2 text-right font-mono">${{ formatTwoDecimals(line.usd_usage) }}</td>
-                  <td class="px-4 py-2 text-right">{{ formatTwoDecimals(line.share_percent) }}%</td>
-                  <td class="px-4 py-2 text-right font-mono">¥{{ line.amount_cny }}</td>
+                <tr v-for="line in selectedPool.current.lines" :key="line.user_id">
+                  <td class="px-4 py-3 text-gray-900 dark:text-white">{{ line.email }}</td>
+                  <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">${{ formatTwoDecimals(line.usd_usage) }}</td>
+                  <td class="px-4 py-3 text-right text-gray-700 dark:text-gray-200">{{ formatTwoDecimals(line.share_percent) }}%</td>
+                  <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.prorated_amount_cny === null ? '—' : `¥${line.prorated_amount_cny}` }}</td>
+                  <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.amount_cny === null ? '—' : `¥${line.amount_cny}` }}</td>
                 </tr>
+                <tr v-if="selectedPool.current.lines.length === 0"><td colspan="5" class="px-4 py-5 text-center text-gray-500">当前没有参与成员</td></tr>
               </tbody>
             </table>
           </div>
-        </details>
-      </div>
+          <p class="text-xs text-gray-500 dark:text-gray-400">数据时间：{{ formatDate(selectedPool.current.as_of) }}（{{ dashboard.timezone }}）。刷新后更新用量与时间折算；实际结算时间由管理员决定。</p>
+
+          <div v-if="selectedPool.history.length" class="space-y-3">
+            <h3 class="font-medium text-gray-900 dark:text-white">{{ selectedPool.pool.name }} 历史结算账单</h3>
+            <details v-for="period in selectedPool.history" :key="period.cycle.id" class="rounded-lg border border-gray-200 dark:border-gray-700">
+              <summary class="cursor-pointer px-4 py-3 text-sm text-gray-800 dark:text-gray-100">{{ formatDate(period.cycle.starts_at) }} – {{ period.cycle.ends_at ? formatDate(period.cycle.ends_at) : '' }}<span class="ml-2 font-mono">总额 ¥{{ period.cycle.amount_cny }}</span></summary>
+              <div class="overflow-x-auto border-t border-gray-200 dark:border-gray-700">
+                <table class="min-w-full divide-y divide-gray-100 text-sm dark:divide-gray-700">
+                  <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-700/60 dark:text-gray-300"><tr><th class="px-4 py-2">成员快照</th><th class="px-4 py-2 text-right">USD 用量</th><th class="px-4 py-2 text-right">占比</th><th class="px-4 py-2 text-right">最终 CNY</th></tr></thead>
+                  <tbody class="divide-y divide-gray-100 dark:divide-gray-700"><tr v-for="line in period.lines" :key="line.user_id"><td class="px-4 py-2 text-gray-800 dark:text-gray-100">{{ line.email }}</td><td class="px-4 py-2 text-right font-mono">${{ formatTwoDecimals(line.usd_usage) }}</td><td class="px-4 py-2 text-right">{{ formatTwoDecimals(line.share_percent) }}%</td><td class="px-4 py-2 text-right font-mono">¥{{ line.amount_cny }}</td></tr></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        </template>
+
+      </template>
 
       <div v-if="isAdmin && !dashboard.active" class="rounded-lg border border-gray-200 p-4 dark:border-gray-700">
         <h3 class="font-medium text-gray-900 dark:text-white">首次启用与余额回填</h3>
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">起始时间按浏览器本地时区选择，提交时转换为带 UTC 时区的时间。</p>
-        <div class="mt-3 grid gap-3 sm:grid-cols-2">
-          <label class="text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">本周期开始时间</span><input v-model="startsAt" type="datetime-local" class="input w-full" /></label>
-          <label class="text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">本周期 CNY 总额</span><input v-model="initialAmountCNY" class="input w-full" inputmode="decimal" placeholder="0.00" /></label>
-        </div>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <button class="btn btn-secondary" :disabled="busy || !startsAt || !validCNY(initialAmountCNY)" @click="previewActivation">生成迁移预览</button>
-        </div>
+        <div class="mt-3 grid gap-3 sm:grid-cols-2"><label class="text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">本周期开始时间</span><input v-model="startsAt" type="datetime-local" class="input w-full" /></label><label class="text-sm"><span class="mb-1 block text-gray-600 dark:text-gray-300">本周期 CNY 总额</span><input v-model="initialAmountCNY" class="input w-full" inputmode="decimal" placeholder="0.00" /></label></div>
+        <div class="mt-3 flex flex-wrap gap-2"><button class="btn btn-secondary" :disabled="busy || !startsAt || !validCNY(initialAmountCNY)" @click="previewActivation">生成迁移预览</button></div>
         <div v-if="activationPreview" class="mt-4 space-y-3">
-          <div class="text-sm text-gray-700 dark:text-gray-200">
-            预览区间：{{ formatDate(activationPreview.starts_at) }} – {{ formatDate(activationPreview.cutoff_at) }}；拟纳入 {{ activationPreview.users.length }} 位成员。
-          </div>
-          <ul v-if="activationPreview.blockers.length" class="space-y-1 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">
-            <li v-for="blocker in activationPreview.blockers" :key="blocker.code">{{ blocker.text }}<span v-if="blocker.count">（{{ blocker.count }}）</span></li>
-          </ul>
-          <div class="max-h-64 overflow-auto rounded-lg border border-gray-200 dark:border-gray-700">
-            <table class="min-w-full text-sm">
-              <thead class="sticky top-0 bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-700 dark:text-gray-300"><tr><th class="px-3 py-2">成员</th><th class="px-3 py-2 text-right">日志数</th><th class="px-3 py-2 text-right">回填 USD</th><th class="px-3 py-2 text-right">新余额</th></tr></thead>
-              <tbody class="divide-y divide-gray-100 dark:divide-gray-700"><tr v-for="user in activationPreview.users" :key="user.user_id"><td class="px-3 py-2">{{ user.email }}</td><td class="px-3 py-2 text-right">{{ user.usage_log_count }}</td><td class="px-3 py-2 text-right font-mono">${{ formatTwoDecimals(user.usd_usage) }}</td><td class="px-3 py-2 text-right font-mono">${{ user.balance_after_activation }}</td></tr></tbody>
-            </table>
-          </div>
-          <label class="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-200">
-            <input v-model="confirmIntegrity" type="checkbox" class="mt-1" />
-            <span>我已备份数据库、停止旧实例并等待在途请求和异步日志完成，已暂停日志清理，并从备份或可核验来源确认所选区间的余额计费日志完整。</span>
-          </label>
+          <div class="text-sm text-gray-700 dark:text-gray-200">预览区间：{{ formatDate(activationPreview.starts_at) }} – {{ formatDate(activationPreview.cutoff_at) }}；拟纳入 {{ activationPreview.users.length }} 位成员。</div>
+          <ul v-if="activationPreview.blockers.length" class="space-y-1 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300"><li v-for="blocker in activationPreview.blockers" :key="blocker.code">{{ blocker.text }}<span v-if="blocker.count">（{{ blocker.count }}）</span></li></ul>
+          <div class="max-h-64 overflow-auto rounded-lg border border-gray-200 dark:border-gray-700"><table class="min-w-full text-sm"><thead class="sticky top-0 bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-700 dark:text-gray-300"><tr><th class="px-3 py-2">成员</th><th class="px-3 py-2 text-right">日志数</th><th class="px-3 py-2 text-right">回填 USD</th><th class="px-3 py-2 text-right">新余额</th></tr></thead><tbody class="divide-y divide-gray-100 dark:divide-gray-700"><tr v-for="user in activationPreview.users" :key="user.user_id"><td class="px-3 py-2">{{ user.email }}</td><td class="px-3 py-2 text-right">{{ user.usage_log_count }}</td><td class="px-3 py-2 text-right font-mono">${{ formatTwoDecimals(user.usd_usage) }}</td><td class="px-3 py-2 text-right font-mono">${{ user.balance_after_activation }}</td></tr></tbody></table></div>
+          <label class="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-200"><input v-model="confirmIntegrity" type="checkbox" class="mt-1" /><span>我已备份数据库、停止旧实例并等待在途请求和异步日志完成，已暂停日志清理，并从备份或可核验来源确认所选区间的余额计费日志完整。</span></label>
           <button class="btn btn-primary" :disabled="busy || !confirmIntegrity || activationPreview.blockers.length > 0 || activationPreview.active" @click="activate">确认回填并激活</button>
         </div>
       </div>
@@ -140,7 +123,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onErrorCaptured, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { sharepatchAPI, type SharepatchActivationPreview, type SharepatchDashboard } from './api'
@@ -150,34 +133,20 @@ const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.isAdmin)
 const dashboard = ref<SharepatchDashboard | null>(null)
 const activationPreview = ref<SharepatchActivationPreview | null>(null)
+const selectedPoolID = ref<number | null>(null)
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+const showCreatePool = ref(false)
+const newPoolName = ref('')
+const newPoolAmount = ref('0.00')
 const startsAt = ref('')
 const initialAmountCNY = ref('0.00')
 const amountCNY = ref('0.00')
 const confirmIntegrity = ref(false)
-const settlementRetryStorageKey = 'sharepatch.pending-settlement-key'
 
-function loadPendingSettlementKey(): string | null {
-  try {
-    return sessionStorage.getItem(settlementRetryStorageKey)
-  } catch {
-    return null
-  }
-}
-
-function savePendingSettlementKey(key: string | null) {
-  try {
-    if (key) sessionStorage.setItem(settlementRetryStorageKey, key)
-    else sessionStorage.removeItem(settlementRetryStorageKey)
-  } catch {
-    // Keep the in-memory key for retries when browser storage is unavailable.
-  }
-}
-
-const pendingSettlementKey = ref<string | null>(loadPendingSettlementKey())
+const selectedPool = computed(() => dashboard.value?.pools.find((entry) => entry.pool.id === selectedPoolID.value) ?? null)
 
 function validCNY(value: string): boolean {
   return /^\d+(?:\.\d{1,2})?$/.test(value.trim())
@@ -198,134 +167,111 @@ function apiError(err: unknown): string {
   return '请求失败，请稍后重试。'
 }
 
-function reportFailure(operation: string, err: unknown) {
-  sharepatchLog.error(`${operation} failed`, err)
+function pendingKey(poolID: number): string {
+  return `sharepatch.pending-settlement-key.${poolID}`
+}
+
+function loadPendingSettlementKey(poolID: number): string | null {
+  try { return sessionStorage.getItem(pendingKey(poolID)) } catch { return null }
+}
+
+function savePendingSettlementKey(poolID: number, key: string | null) {
+  try {
+    if (key) sessionStorage.setItem(pendingKey(poolID), key)
+    else sessionStorage.removeItem(pendingKey(poolID))
+  } catch { /* retry remains available in memory */ }
+}
+
+function selectPool(poolID: number) {
+  selectedPoolID.value = poolID
+  const entry = dashboard.value?.pools.find((item) => item.pool.id === poolID)
+  amountCNY.value = entry?.current?.cycle?.amount_cny ?? '0.00'
 }
 
 async function loadDashboard() {
   loading.value = true
   error.value = ''
-  sharepatchLog.debug('dashboard load started')
   try {
     dashboard.value = await sharepatchAPI.getDashboard()
-    if (dashboard.value.current?.cycle) amountCNY.value = dashboard.value.current.cycle.amount_cny
-    sharepatchLog.info('dashboard loaded', { active: dashboard.value.active, history_count: dashboard.value.history.length })
+    if (!dashboard.value.pools.some((entry) => entry.pool.id === selectedPoolID.value)) {
+      selectedPoolID.value = dashboard.value.pools[0]?.pool.id ?? null
+    }
+    if (selectedPoolID.value !== null) selectPool(selectedPoolID.value)
   } catch (err) {
-    reportFailure('dashboard load', err)
     error.value = apiError(err)
-  } finally {
-    loading.value = false
-  }
+    sharepatchLog.error('dashboard load failed', err)
+  } finally { loading.value = false }
+}
+
+async function createPool() {
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const pool = await sharepatchAPI.createPool(newPoolName.value.trim(), newPoolAmount.value.trim())
+    selectedPoolID.value = pool.id
+    newPoolName.value = ''
+    newPoolAmount.value = '0.00'
+    showCreatePool.value = false
+    notice.value = `已创建分摊池“${pool.name}”。`
+    await loadDashboard()
+  } catch (err) { error.value = apiError(err) } finally { busy.value = false }
 }
 
 async function previewActivation() {
   busy.value = true
   error.value = ''
   notice.value = ''
-  sharepatchLog.info('activation preview started')
   try {
     const localDate = new Date(startsAt.value)
     if (Number.isNaN(localDate.getTime())) throw new Error('请选择有效的周期开始时间。')
     activationPreview.value = await sharepatchAPI.previewActivation(localDate.toISOString(), initialAmountCNY.value.trim())
     confirmIntegrity.value = false
-    sharepatchLog.info('activation preview loaded', {
-      active: activationPreview.value.active,
-      user_count: activationPreview.value.users.length,
-      blocker_count: activationPreview.value.blockers.length,
-    })
-  } catch (err) {
-    reportFailure('activation preview', err)
-    error.value = apiError(err)
-  } finally {
-    busy.value = false
-  }
+  } catch (err) { error.value = apiError(err) } finally { busy.value = false }
 }
 
 async function activate() {
   if (!confirmIntegrity.value) return
   busy.value = true
   error.value = ''
-  sharepatchLog.info('activation started')
   try {
-    const localDate = new Date(startsAt.value)
-    await sharepatchAPI.activate(localDate.toISOString(), initialAmountCNY.value.trim())
+    await sharepatchAPI.activate(new Date(startsAt.value).toISOString(), initialAmountCNY.value.trim())
     notice.value = '共享计费已激活。'
-    sharepatchLog.info('activation completed')
     activationPreview.value = null
     await loadDashboard()
-  } catch (err) {
-    reportFailure('activation', err)
-    error.value = apiError(err)
-  } finally {
-    busy.value = false
-  }
+  } catch (err) { error.value = apiError(err) } finally { busy.value = false }
 }
 
 async function saveAmount() {
+  if (selectedPoolID.value === null) return
   busy.value = true
   error.value = ''
   notice.value = ''
-  sharepatchLog.debug('cycle amount update started')
   try {
-    await sharepatchAPI.setCurrentAmount(amountCNY.value.trim())
+    await sharepatchAPI.setCurrentAmount(selectedPoolID.value, amountCNY.value.trim())
     notice.value = '本周期总额已更新。'
-    sharepatchLog.info('cycle amount updated')
     await loadDashboard()
-  } catch (err) {
-    reportFailure('cycle amount update', err)
-    error.value = apiError(err)
-  } finally {
-    busy.value = false
-  }
+  } catch (err) { error.value = apiError(err) } finally { busy.value = false }
 }
 
 async function settle() {
+  if (selectedPoolID.value === null) return
+  const poolID = selectedPoolID.value
   busy.value = true
   error.value = ''
   notice.value = ''
-  const key = pendingSettlementKey.value ?? (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`)
-  pendingSettlementKey.value = key
-  savePendingSettlementKey(key)
-  sharepatchLog.info('settlement started')
+  const key = loadPendingSettlementKey(poolID) ?? (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+  savePendingSettlementKey(poolID, key)
   try {
-    const ledger = await sharepatchAPI.settle(key)
-    pendingSettlementKey.value = null
-    savePendingSettlementKey(null)
-    notice.value = `周期 #${ledger.cycle.id} 的账单已固化。`
-    sharepatchLog.info('settlement completed', { cycle_id: ledger.cycle.id, line_count: ledger.lines.length })
+    const ledger = await sharepatchAPI.settle(poolID, key)
+    savePendingSettlementKey(poolID, null)
+    notice.value = `${selectedPool.value?.pool.name ?? '本池'}周期 #${ledger.cycle.id} 的账单已固化。`
     await loadDashboard()
   } catch (err) {
-    reportFailure('settlement', err)
     error.value = `${apiError(err)} 再次尝试会复用同一结算请求，避免重复结算。`
-  } finally {
-    busy.value = false
-  }
+  } finally { busy.value = false }
 }
 
-watch(() => dashboard.value?.current?.cycle?.amount_cny, (value) => {
-  if (value) amountCNY.value = value
-})
-
-function onWindowError(event: ErrorEvent) {
-  sharepatchLog.error('window error', event.error, { line: event.lineno, column: event.colno })
-}
-
-function onUnhandledRejection(event: PromiseRejectionEvent) {
-  sharepatchLog.error('unhandled promise rejection', event.reason)
-}
-
-onErrorCaptured((err, _instance, source) => {
-  sharepatchLog.error('vue component error', err, { source })
-})
-
-onMounted(() => {
-  window.addEventListener('error', onWindowError)
-  window.addEventListener('unhandledrejection', onUnhandledRejection)
-  void loadDashboard()
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('error', onWindowError)
-  window.removeEventListener('unhandledrejection', onUnhandledRejection)
-})
+watch(() => selectedPool.value?.current?.cycle?.amount_cny, (value) => { if (value) amountCNY.value = value })
+onMounted(() => { void loadDashboard() })
 </script>

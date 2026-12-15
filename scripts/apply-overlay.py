@@ -224,6 +224,13 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
     billing_file = backend / "internal/repository/usage_billing_repo.go"
     patch_text(
         billing_file,
+        '\t"github.com/Wei-Shaw/sub2api/internal/service"\n',
+        '\t"github.com/Wei-Shaw/sub2api/internal/service"\n'
+        '\t"github.com/Wei-Shaw/sub2api/internal/sharepatch"\n',
+        "single balance billing sharepatch import",
+    )
+    patch_text(
+        billing_file,
         "\tif !applied {\n\t\treturn &service.UsageBillingApplyResult{Applied: false}, nil\n\t}\n\n\tresult := &service.UsageBillingApplyResult{Applied: true}\n",
         "\tif !applied {\n\t\treturn &service.UsageBillingApplyResult{Applied: false}, nil\n\t}\n"
         "\tif cmd.BalanceCost > 0 {\n"
@@ -233,12 +240,38 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
         "\t}\n\n\tresult := &service.UsageBillingApplyResult{Applied: true}\n",
         "billing transaction marker",
     )
+    patch_text(
+        billing_file,
+        "\tif err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {\n"
+        "\t\treturn nil, err\n"
+        "\t}\n",
+        "\tif err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {\n"
+        "\t\treturn nil, err\n"
+        "\t}\n"
+        "\tif sharepatch.UnifiedBillingRequired() && cmd.BalanceCost > 0 {\n"
+        "\t\tamount := usageBillingAmount(cmd.BalanceCost).StringFixed(8)\n"
+        "\t\tif err := sharepatch.RecordBalanceUsageBatch(ctx, tx, amount, []sharepatch.BalanceUsage{{\n"
+        "\t\t\tUserID: cmd.UserID, AccountID: cmd.AccountID, APIKeyID: cmd.APIKeyID,\n"
+        "\t\t\tRequestID: cmd.RequestID, RequestFingerprint: cmd.RequestFingerprint, USDAmount: amount,\n"
+        "\t\t}}); err != nil {\n"
+        "\t\t\treturn nil, err\n"
+        "\t\t}\n"
+        "\t}\n",
+        "record final single-request balance usage",
+    )
 
     batch_billing_file = billing_file.with_name("usage_billing_batch_repo.go")
     billing_contract = backend / "internal/service/usage_billing.go"
     if not batch_billing_file.is_file() and "type UsageBillingBatchRepository interface" in billing_contract.read_text():
         fail(f"batch billing is available but its repository source is missing: {batch_billing_file}")
     if batch_billing_file.exists():
+        patch_text(
+            batch_billing_file,
+            '\t"github.com/Wei-Shaw/sub2api/internal/service"\n',
+            '\t"github.com/Wei-Shaw/sub2api/internal/service"\n'
+            '\t"github.com/Wei-Shaw/sub2api/internal/sharepatch"\n',
+            "batch balance billing sharepatch import",
+        )
         # ApplyBatch claims request keys before entering the balance helper.
         # Only a batch with newly claimed balance charges reaches the update.
         patch_text(
@@ -249,8 +282,124 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
             "\t\treturn err\n\t}\n\n\tvar newBalance decimal.Decimal\n",
             "batch billing transaction marker",
         )
+        patch_text(
+            batch_billing_file,
+            "\tif err != nil {\n"
+            "\t\treturn err\n"
+            "\t}\n\n"
+            "\trunning := newBalance.Add(group.sum)\n",
+            "\tif err != nil {\n"
+            "\t\treturn err\n"
+            "\t}\n\n"
+            "\tif sharepatch.UnifiedBillingRequired() {\n"
+            "\t\tcharges := make([]sharepatch.BalanceUsage, 0, len(group.indexes))\n"
+            "\t\tfor _, i := range group.indexes {\n"
+            "\t\t\tcmd := cmds[i]\n"
+            "\t\t\tcharges = append(charges, sharepatch.BalanceUsage{\n"
+            "\t\t\t\tUserID: cmd.UserID, AccountID: cmd.AccountID, APIKeyID: cmd.APIKeyID,\n"
+            "\t\t\t\tRequestID: cmd.RequestID, RequestFingerprint: cmd.RequestFingerprint,\n"
+            "\t\t\t\tUSDAmount: usageBillingAmount(cmd.BalanceCost).StringFixed(8),\n"
+            "\t\t\t})\n"
+            "\t\t}\n"
+            "\t\tif err := sharepatch.RecordBalanceUsageBatch(ctx, tx, group.sum.StringFixed(8), charges); err != nil {\n"
+            "\t\t\treturn err\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\trunning := newBalance.Add(group.sum)\n",
+            "record final batch balance usage",
+        )
         batch_test = backend / "internal/sharepatch/batch_billing_test.go"
         shutil.copy2(ROOT / "overlay/backend/tests/batch_billing_test.go", batch_test)
+
+    # The account pool belongs to sharepatch, while the choice is accepted by
+    # the normal account-create API. A reserved JSON key is consumed by the
+    # account INSERT trigger in the same statement, making assignment atomic.
+    admin_service_contract = backend / "internal/service/admin_service.go"
+    patch_text(
+        admin_service_contract,
+        "type CreateAccountInput struct {\n"
+        "\tProxyMode          string // 受限写入在验权后选择代理。\n",
+        "type CreateAccountInput struct {\n"
+        "\tProxyMode          string // 受限写入在验权后选择代理。\n"
+        "\tBillingPoolID      *int64 // Sharepatch 分摊池；nil/0 表示不参与分摊。\n",
+        "account create billing pool input",
+    )
+    admin_account_service = backend / "internal/service/admin_account.go"
+    patch_text(
+        admin_account_service,
+        '\t"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"\n',
+        '\t"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"\n'
+        '\t"github.com/Wei-Shaw/sub2api/internal/sharepatch"\n',
+        "account create billing pool sharepatch import",
+    )
+    patch_text(
+        admin_account_service,
+        "\tdelete(accountExtra, OpenCodeGoUsageSnapshotExtraKey)\n",
+        "\tdelete(accountExtra, OpenCodeGoUsageSnapshotExtraKey)\n"
+        "\tdelete(accountExtra, sharepatch.AccountPoolExtraKey)\n"
+        "\tif input.BillingPoolID != nil {\n"
+        "\t\tif *input.BillingPoolID < 0 {\n"
+        "\t\t\treturn nil, errors.New(\"billing_pool_id must be nonnegative\")\n"
+        "\t\t}\n"
+        "\t\tif *input.BillingPoolID > 0 {\n"
+        "\t\t\tif accountExtra == nil {\n"
+        "\t\t\t\taccountExtra = make(map[string]any)\n"
+        "\t\t\t}\n"
+        "\t\t\taccountExtra[sharepatch.AccountPoolExtraKey] = *input.BillingPoolID\n"
+        "\t\t}\n"
+        "\t}\n",
+        "account create billing pool extra bridge",
+    )
+
+    account_handler = backend / "internal/handler/admin/account_handler.go"
+    patch_text(
+        account_handler,
+        "\tConfirmMixedChannelRisk *bool          `json:\"confirm_mixed_channel_risk\"` // 用户确认混合渠道风险\n"
+        "}\n\n// UpdateAccountRequest",
+        "\tConfirmMixedChannelRisk *bool          `json:\"confirm_mixed_channel_risk\"` // 用户确认混合渠道风险\n"
+        "\tBillingPoolID           *int64         `json:\"billing_pool_id\"`\n"
+        "}\n\n// UpdateAccountRequest",
+        "account create billing pool request field",
+    )
+    patch_text(
+        account_handler,
+        "\t\taccount, execErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{\n"
+        "\t\t\tName:                  req.Name,\n",
+        "\t\taccount, execErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{\n"
+        "\t\t\tBillingPoolID:         req.BillingPoolID,\n"
+        "\t\t\tName:                  req.Name,\n",
+        "account create billing pool request mapping",
+    )
+    patch_text(
+        account_handler,
+        "\t\t\taccount, err := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{\n"
+        "\t\t\t\tName:                  item.Name,\n",
+        "\t\t\taccount, err := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{\n"
+        "\t\t\t\tBillingPoolID:         item.BillingPoolID,\n"
+        "\t\t\t\tName:                  item.Name,\n",
+        "batch account create billing pool request mapping",
+    )
+    account_pool_test = backend / "internal/service/sharepatch_account_pool_test.go"
+    shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_pool_test.go", account_pool_test)
+    openai_oauth_handler = backend / "internal/handler/admin/openai_oauth_handler.go"
+    patch_text(
+        openai_oauth_handler,
+        "type OpenAICodexPATCreateRequest struct {\n"
+        "\tAccessToken             string         `json:\"access_token\" binding:\"required\"`\n",
+        "type OpenAICodexPATCreateRequest struct {\n"
+        "\tAccessToken             string         `json:\"access_token\" binding:\"required\"`\n"
+        "\tBillingPoolID           *int64         `json:\"billing_pool_id\"`\n",
+        "codex PAT create billing pool request field",
+    )
+    patch_text(
+        openai_oauth_handler,
+        "\taccount, err := h.adminService.CreateAccount(c.Request.Context(), &service.CreateAccountInput{\n"
+        "\t\tName:                  buildOpenAICodexPATAccountName(req.Name, tokenInfo),\n",
+        "\taccount, err := h.adminService.CreateAccount(c.Request.Context(), &service.CreateAccountInput{\n"
+        "\t\tBillingPoolID:         req.BillingPoolID,\n"
+        "\t\tName:                  buildOpenAICodexPATAccountName(req.Name, tokenInfo),\n",
+        "codex PAT create billing pool request mapping",
+    )
 
     legacy_file = backend / "internal/service/gateway_usage_billing.go"
     patch_text(
@@ -440,13 +589,20 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
         backend / "internal/sharepatch/decimal.go",
         backend / "internal/sharepatch/handler.go",
         backend / "internal/sharepatch/handler_test.go",
+        backend / "internal/sharepatch/ledger.go",
         backend / "internal/sharepatch/logging.go",
         backend / "internal/sharepatch/mode.go",
         backend / "internal/sharepatch/postgres_integration_test.go",
+        backend / "internal/sharepatch/pools.go",
         backend / "internal/sharepatch/settlement.go",
         backend / "internal/sharepatch/store.go",
         backend / "internal/sharepatch/decimal_test.go",
         backend / "internal/service/update_service_sharepatch_test.go",
+        backend / "internal/service/admin_service.go",
+        backend / "internal/service/admin_account.go",
+        backend / "internal/handler/admin/account_handler.go",
+        openai_oauth_handler,
+        account_pool_test,
     ]
     if mcp_routes.exists():
         gofmt_files.extend([mcp_routes, mcp_routes.with_name("mcp_sharepatch_test.go")])
@@ -512,6 +668,109 @@ def apply_frontend(upstream: Path) -> None:
     copy_tree(ROOT / "overlay/frontend/src/sharepatch", frontend / "sharepatch")
     fix_ultrafast_locale_test(frontend)
     fix_account_homepage_layout_test(frontend)
+
+    account_types = frontend / "types/index.ts"
+    patch_text(
+        account_types,
+        "  confirm_mixed_channel_risk?: boolean\n"
+        "}\n\nexport interface UpdateAccountRequest",
+        "  confirm_mixed_channel_risk?: boolean\n"
+        "  billing_pool_id?: number | null\n"
+        "}\n\nexport interface UpdateAccountRequest",
+        "account create billing pool type",
+    )
+    patch_text(
+        account_types,
+        "export interface OpenAICodexPATCreateRequest {\n"
+        "  access_token: string\n",
+        "export interface OpenAICodexPATCreateRequest {\n"
+        "  access_token: string\n"
+        "  billing_pool_id?: number | null\n",
+        "codex PAT create billing pool type",
+    )
+
+    create_modal = frontend / "components/account/CreateAccountModal.vue"
+    patch_text(
+        create_modal,
+        "      class=\"space-y-5\"\n"
+        "    >\n"
+        "      <div>\n",
+        "      class=\"space-y-5\"\n"
+        "    >\n"
+        "      <div v-if=\"billingPools.length\" class=\"rounded-lg border border-blue-200 bg-blue-50/50 p-3 dark:border-blue-900 dark:bg-blue-900/10\">\n"
+        "        <label class=\"input-label\">分摊池（创建后不可更改）</label>\n"
+        "        <select v-model=\"billingPoolID\" class=\"input mt-1\">\n"
+        "          <option :value=\"0\">不参与分摊</option>\n"
+        "          <option v-for=\"pool in billingPools\" :key=\"pool.id\" :value=\"pool.id\">{{ pool.name }}</option>\n"
+        "        </select>\n"
+        "        <p class=\"input-hint\">选择后，该账号产生的 USD 用量全部计入此池；留空则只记录消费。</p>\n"
+        "      </div>\n"
+        "      <div>\n",
+        "account create billing pool selector",
+    )
+    patch_text(
+        create_modal,
+        "import { adminAPI } from '@/api/admin'\n",
+        "import { adminAPI } from '@/api/admin'\n"
+        "import { sharepatchAPI, type SharepatchPool } from '@/sharepatch/api'\n",
+        "account create billing pool API import",
+    )
+    patch_all(
+        create_modal,
+        "adminAPI.accounts.create(",
+        "createAccountWithPool(",
+        "route every account create path through the billing pool choice",
+    )
+    patch_text(
+        create_modal,
+        "const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {\n"
+        "  if (needsMixedChannelCheck(payload.platform) && antigravityMixedChannelConfirmed.value) {\n"
+        "    return {\n"
+        "      ...payload,\n"
+        "      confirm_mixed_channel_risk: true\n"
+        "    }\n"
+        "  }\n"
+        "  const cloned = { ...payload }\n"
+        "  delete cloned.confirm_mixed_channel_risk\n"
+        "  return cloned\n"
+        "}\n",
+        "const billingPools = ref<SharepatchPool[]>([])\n"
+        "const billingPoolID = ref(0)\n"
+        "const loadBillingPools = async () => {\n"
+        "  try {\n"
+        "    billingPools.value = await sharepatchAPI.getPools()\n"
+        "  } catch {\n"
+        "    billingPools.value = []\n"
+        "  }\n"
+        "}\n"
+        "watch(() => props.show, (visible) => { if (visible) { billingPoolID.value = 0; void loadBillingPools() } })\n\n"
+        "const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {\n"
+        "  const cloned = { ...payload, billing_pool_id: billingPoolID.value > 0 ? billingPoolID.value : null }\n"
+        "  if (needsMixedChannelCheck(payload.platform) && antigravityMixedChannelConfirmed.value) {\n"
+        "    cloned.confirm_mixed_channel_risk = true\n"
+        "    return cloned\n"
+        "  }\n"
+        "  delete cloned.confirm_mixed_channel_risk\n"
+        "  return cloned\n"
+        "}\n"
+        "const createAccountWithPool = (payload: CreateAccountRequest) => adminAPI.accounts.create(withAntigravityConfirmFlag(payload))\n",
+        "account create billing pool payload",
+    )
+    patch_all(
+        create_modal,
+        "createAccountWithPool(withAntigravityConfirmFlag(payload))",
+        "createAccountWithPool(payload)",
+        "avoid duplicate account create wrapper",
+    )
+    patch_text(
+        create_modal,
+        "    await adminAPI.accounts.createOpenAICodexPAT({\n"
+        "      access_token: trimmed,\n",
+        "    await adminAPI.accounts.createOpenAICodexPAT({\n"
+        "      access_token: trimmed,\n"
+        "      billing_pool_id: billingPoolID.value > 0 ? billingPoolID.value : null,\n",
+        "codex PAT create billing pool payload",
+    )
 
     app_header = frontend / "components/layout/AppHeader.vue"
     header_summary = (
@@ -618,7 +877,8 @@ def apply_frontend(upstream: Path) -> None:
         "    const dashboard = await sharepatchAPI.getDashboard()\n"
         "    sharedBillingActive.value = dashboard.active\n"
         "    const userID = Number(user.value.id)\n"
-        "    sharepatchLine.value = dashboard.current?.lines?.find((line) => line.user_id === userID) ?? null\n"
+        "    const pool = dashboard.pools.find((entry) => entry.pool.is_default) ?? dashboard.pools[0]\n"
+        "    sharepatchLine.value = pool?.current?.lines?.find((line) => line.user_id === userID) ?? null\n"
         "    sharedBillingSummaryLoaded.value = true\n"
         "  } catch (error) {\n"
         "    sharepatchLog.debug('header shared billing summary unavailable', { error_type: error instanceof Error ? error.name : typeof error })\n"
