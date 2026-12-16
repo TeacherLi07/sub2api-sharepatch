@@ -31,22 +31,28 @@ type sharepatchWindow struct {
 	ResetsAt    *time.Time `json:"resets_at"`
 }
 
-type sharepatchAccount struct {
-	ID               int64                `json:"id"`
-	Name             string               `json:"name"`
-	Capacities       []sharepatchCapacity `json:"capacities"`
-	Status           string               `json:"status"`
-	ResumesAt        *time.Time           `json:"resumes_at"`
-	Windows          []sharepatchWindow   `json:"windows"`
-	UsageUnavailable bool                 `json:"usage_unavailable"`
-	UsageUpdatedAt   *time.Time           `json:"usage_updated_at"`
-	LastUsedAt       *time.Time           `json:"last_used_at"`
-	Visible          *bool                `json:"visible,omitempty"`
+type sharepatchAccountPool struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
-func sharepatchAccountSnapshot(account *service.Account, visible *bool) sharepatchAccount {
+type sharepatchAccount struct {
+	ID               int64                  `json:"id"`
+	Name             string                 `json:"name"`
+	Pool             *sharepatchAccountPool `json:"pool"`
+	Capacities       []sharepatchCapacity   `json:"capacities"`
+	Status           string                 `json:"status"`
+	ResumesAt        *time.Time             `json:"resumes_at"`
+	Windows          []sharepatchWindow     `json:"windows"`
+	UsageUnavailable bool                   `json:"usage_unavailable"`
+	UsageUpdatedAt   *time.Time             `json:"usage_updated_at"`
+	LastUsedAt       *time.Time             `json:"last_used_at"`
+	Visible          *bool                  `json:"visible,omitempty"`
+}
+
+func sharepatchAccountSnapshot(account *service.Account, visible *bool, pool *sharepatchAccountPool) sharepatchAccount {
 	row := sharepatchAccount{
-		ID: account.ID, Name: account.Name, Status: account.Status,
+		ID: account.ID, Name: account.Name, Pool: pool, Status: account.Status,
 		LastUsedAt: account.LastUsedAt, Visible: visible,
 		Capacities: []sharepatchCapacity{}, Windows: []sharepatchWindow{},
 	}
@@ -159,6 +165,7 @@ func (h *AccountHandler) SharepatchAccounts(shared *sharepatch.Handler, includeH
 		ids := make([]int64, 0, len(selected))
 		accounts := make([]*service.Account, 0, len(selected))
 		visibility := make(map[int64]bool, len(selected))
+		pools := make(map[int64]*sharepatchAccountPool, len(selected))
 		for _, item := range selected {
 			account, err := h.adminService.GetAccount(ctx, item.ID)
 			if errors.Is(err, service.ErrAccountNotFound) {
@@ -171,6 +178,9 @@ func (h *AccountHandler) SharepatchAccounts(shared *sharepatch.Handler, includeH
 			ids = append(ids, item.ID)
 			accounts = append(accounts, account)
 			visibility[item.ID] = item.Visible
+			if item.Pool != nil {
+				pools[item.ID] = &sharepatchAccountPool{ID: item.Pool.ID, Name: item.Pool.Name}
+			}
 		}
 		counts := make(map[int64]int)
 		countsAvailable := false
@@ -208,7 +218,7 @@ func (h *AccountHandler) SharepatchAccounts(shared *sharepatch.Handler, includeH
 				value := visibility[account.ID]
 				visible = &value
 			}
-			row := sharepatchAccountSnapshot(account, visible)
+			row := sharepatchAccountSnapshot(account, visible, pools[account.ID])
 			for i := range row.Capacities {
 				capacity := &row.Capacities[i]
 				switch capacity.Label {

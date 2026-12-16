@@ -34,6 +34,13 @@ func TestSharepatchOverviewHTTPDoesNotAcceptHiddenAccountOverrides(t *testing.T)
 	if _, err := db.ExecContext(ctx, `INSERT INTO accounts(id) VALUES (1), (2); INSERT INTO sharepatch_account_visibility(account_id, visible) VALUES (1, FALSE)`); err != nil {
 		t.Fatal(err)
 	}
+	var poolID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO sharepatch_pools(name) VALUES ('Claude') RETURNING id`).Scan(&poolID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sharepatch_account_pools(account_id, pool_id) VALUES (2, $1)`, poolID); err != nil {
+		t.Fatal(err)
+	}
 	stub := &sharepatchOverviewAdminStub{}
 	accounts := admin.NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
@@ -46,11 +53,11 @@ func TestSharepatchOverviewHTTPDoesNotAcceptHiddenAccountOverrides(t *testing.T)
 		return recorder
 	}
 	recorder := get("/accounts?include_hidden=true&admin=true&account_ids=1&page_size=1000")
-	if recorder.Code != http.StatusOK || len(stub.requested) != 1 || stub.requested[0] != 2 || strings.Contains(recorder.Body.String(), "visible") || strings.Contains(recorder.Body.String(), "SECRET") {
+	if recorder.Code != http.StatusOK || len(stub.requested) != 1 || stub.requested[0] != 2 || strings.Contains(recorder.Body.String(), "visible") || strings.Contains(recorder.Body.String(), "SECRET") || !strings.Contains(recorder.Body.String(), `"pool":{"id":`) {
 		t.Fatalf("public overview leaked hidden/private data: %s; fetched=%v", recorder.Body.String(), stub.requested)
 	}
 	recorder = get("/admin/accounts")
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"visible":false`) {
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"visible":false`) || !strings.Contains(recorder.Body.String(), `"pool":null`) || !strings.Contains(recorder.Body.String(), `"name":"Claude"`) {
 		t.Fatalf("admin cannot see hidden account: %s", recorder.Body.String())
 	}
 	for _, body := range []string{`{}`, `{"visible":null}`, `{"visible":"false"}`} {

@@ -9,7 +9,7 @@ vi.mock('../api', () => ({ sharepatchAccountsAPI: { list: vi.fn(), setVisibility
 
 function overview(): SharepatchAccountsPage {
   return {
-    items: [{ id: 1, name: '共享账号', capacities: [{ label: '并发', current: null, limit: 4, currency: false }], status: 'active', resumes_at: null,
+    items: [{ id: 1, name: '共享账号', pool: { id: 2, name: 'Claude' }, capacities: [{ label: '并发', current: null, limit: 4, currency: false }], status: 'active', resumes_at: null,
       windows: [], usage_unavailable: true, usage_updated_at: null, last_used_at: null, visible: true }],
     total: 1, page: 1, page_size: 20,
   }
@@ -29,11 +29,22 @@ describe('shared billing account overview', () => {
     wrapper = render()
     await flushPromises()
     expect(sharepatchAccountsAPI.list).toHaveBeenCalledWith(false, 1)
-    expect(wrapper.findAll('th').map(item => item.text())).toEqual(['账号', '容量', '状态', '用量窗口', '最近使用'])
+    expect(wrapper.findAll('th').map(item => item.text())).toEqual(['账号', '分摊池', '容量', '状态', '用量窗口', '最近使用'])
     expect(wrapper.text()).toContain('共享账号')
+    expect(wrapper.text()).toContain('Claude')
     expect(wrapper.text()).toContain('暂无用量数据')
     expect(wrapper.find('input').exists()).toBe(false)
     expect(wrapper.get('tbody tr').text()).toContain('—')
+  })
+
+  it('marks unassigned accounts without exposing an editable pool control', async () => {
+    const data = overview()
+    data.items[0]!.pool = null
+    vi.mocked(sharepatchAccountsAPI.list).mockResolvedValue(data)
+    wrapper = render()
+    await flushPromises()
+    expect(wrapper.get('tbody tr').text()).toContain('不参与分摊')
+    expect(wrapper.find('select').exists()).toBe(false)
   })
 
   it('lets administrators hide and re-show an account while keeping it manageable', async () => {
@@ -42,6 +53,7 @@ describe('shared billing account overview', () => {
     wrapper = render()
     await flushPromises()
     expect(sharepatchAccountsAPI.list).toHaveBeenCalledWith(true, 1)
+    expect(wrapper.text()).toContain('Claude')
     await wrapper.get('input').setValue(false)
     await flushPromises()
     expect(sharepatchAccountsAPI.setVisibility).toHaveBeenCalledWith(1, false)

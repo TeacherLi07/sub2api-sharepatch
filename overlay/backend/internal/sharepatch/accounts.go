@@ -9,11 +9,26 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 )
+
+type AccountPoolRef struct {
+	ID   int64
+	Name string
+}
 
 type AccountSelection struct {
 	ID      int64
 	Visible bool
+	Pool    *AccountPoolRef
+}
+
+// IsInvalidAccountPoolAssignmentError recognizes the foreign-key failure raised
+// when account creation requests a billing pool that does not exist.
+func IsInvalidAccountPoolAssignmentError(err error) bool {
+	var postgresErr *pq.Error
+	return errors.As(err, &postgresErr) && postgresErr.Code == "23503" &&
+		postgresErr.Constraint == "sharepatch_account_pools_pool_id_fkey"
 }
 
 // AccountPage filters before pagination. Missing preferences include future accounts.
@@ -23,22 +38,30 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 		return nil, 0, err
 	}
 	defer tx.Rollback()
-	const from = ` FROM accounts a LEFT JOIN sharepatch_account_visibility v ON v.account_id = a.id
+	const from = ` FROM accounts a
+        LEFT JOIN sharepatch_account_visibility v ON v.account_id = a.id
+        LEFT JOIN sharepatch_account_pools ap ON ap.account_id = a.id
+        LEFT JOIN sharepatch_pools p ON p.id = ap.pool_id
         WHERE a.deleted_at IS NULL AND ($1 OR COALESCE(v.visible, TRUE))`
 	var total int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+from, includeHidden).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE)`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
 	items := make([]AccountSelection, 0)
 	for rows.Next() {
 		var item AccountSelection
-		if err := rows.Scan(&item.ID, &item.Visible); err != nil {
+		var poolID sql.NullInt64
+		var poolName sql.NullString
+		if err := rows.Scan(&item.ID, &item.Visible, &poolID, &poolName); err != nil {
 			rows.Close()
 			return nil, 0, err
+		}
+		if poolID.Valid && poolName.Valid {
+			item.Pool = &AccountPoolRef{ID: poolID.Int64, Name: poolName.String}
 		}
 		items = append(items, item)
 	}

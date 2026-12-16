@@ -130,6 +130,10 @@ export const sharepatchAPI = {
 export interface SharepatchAccount {
   id: number
   name: string
+  pool: {
+    id: number
+    name: string
+  } | null
   capacities: {
     label: string
     current: number | null

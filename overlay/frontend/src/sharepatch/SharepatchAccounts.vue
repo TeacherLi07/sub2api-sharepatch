@@ -4,7 +4,7 @@
       <div>
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white">账号概览</h2>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          只读展示容量、状态、用量窗口和最近使用。Codex 优先读取最近采样，过旧时限频补采。
+          只读展示池归属、容量、状态、用量窗口和最近使用。Codex 优先读取最近采样，过旧时限频补采。
           <span v-if="isAdmin">勾选「展示」后所有成员可见，新增账号默认展示。</span>
         </p>
       </div>
@@ -17,6 +17,7 @@
         <thead class="sticky top-0 z-10 bg-gray-50 text-xs text-gray-500 dark:bg-gray-700 dark:text-gray-300">
           <tr>
             <th class="px-4 py-3">账号</th>
+            <th class="px-4 py-3">分摊池</th>
             <th class="px-4 py-3">容量</th>
             <th class="px-4 py-3">状态</th>
             <th class="min-w-52 px-4 py-3">用量窗口</th>
@@ -27,6 +28,13 @@
         <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
           <tr v-for="account in accounts" :key="account.id" :class="{ 'opacity-60': isAdmin && !account.visible }">
             <td class="max-w-48 break-words px-4 py-3 text-gray-900 dark:text-white">{{ account.name || `账号 #${account.id}` }}</td>
+            <td class="whitespace-nowrap px-4 py-3">
+              <span
+                v-if="account.pool"
+                class="badge bg-indigo-50 text-xs text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+              >{{ account.pool.name }}</span>
+              <span v-else class="text-xs text-gray-500 dark:text-gray-400">不参与分摊</span>
+            </td>
             <td class="px-4 py-3">
               <div class="flex flex-col items-start gap-1">
                 <CapacityBadge
@@ -66,7 +74,7 @@
             </td>
           </tr>
           <tr v-if="!accounts.length">
-            <td :colspan="isAdmin ? 6 : 5" class="px-4 py-6 text-center text-gray-500">
+            <td :colspan="isAdmin ? 7 : 6" class="px-4 py-6 text-center text-gray-500">
               {{ loading ? '正在读取账号…' : error ? '读取失败，请刷新重试' : '暂无可展示的账号' }}
             </td>
           </tr>

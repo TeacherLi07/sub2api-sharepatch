@@ -101,6 +101,7 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
     shutil.copy2(routes_source, backend / "internal/server/routes/sharepatch.go")
     shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_snapshot.go", backend / "internal/service/sharepatch_account_snapshot.go")
     shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_snapshot_test.go", backend / "internal/service/sharepatch_account_snapshot_test.go")
+    shutil.copy2(ROOT / "overlay/backend/internal/service/sharepatch_account_pool_errors.go", backend / "internal/service/sharepatch_account_pool_errors.go")
     # Keep upstream query/persistence logic, suppress only automatic reset side effects
     # for quota reads originating from the member overview. Checked anchors fail on drift.
     usage_service = backend / "internal/service/account_usage_service.go"
@@ -339,7 +340,7 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
         "\tdelete(accountExtra, sharepatch.AccountPoolExtraKey)\n"
         "\tif input.BillingPoolID != nil {\n"
         "\t\tif *input.BillingPoolID < 0 {\n"
-        "\t\t\treturn nil, errors.New(\"billing_pool_id must be nonnegative\")\n"
+        "\t\t\treturn nil, infraerrors.BadRequest(\"INVALID_BILLING_POOL\", \"billing_pool_id must be nonnegative\")\n"
         "\t\t}\n"
         "\t\tif *input.BillingPoolID > 0 {\n"
         "\t\t\tif accountExtra == nil {\n"
@@ -349,6 +350,13 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
         "\t\t}\n"
         "\t}\n",
         "account create billing pool extra bridge",
+    )
+    patch_text(
+        admin_account_service,
+        "\tif err := s.accountRepo.Create(ctx, account); err != nil {\n\t\treturn nil, err\n\t}\n",
+        "\tif err := s.accountRepo.Create(ctx, account); err != nil {\n"
+        "\t\treturn nil, sharepatchAccountPoolCreateError(err)\n\t}\n",
+        "account create billing pool foreign key mapping",
     )
 
     account_handler = backend / "internal/handler/admin/account_handler.go"

@@ -17,10 +17,20 @@ func TestAccountVisibilityDefaultsPersistenceAndPagination(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO accounts(id) VALUES (1), (2), (3)`); err != nil {
 		t.Fatal(err)
 	}
+	var poolID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO sharepatch_pools(name) VALUES ('Claude') RETURNING id`).Scan(&poolID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sharepatch_account_pools(account_id, pool_id) VALUES (1, $1)`, poolID); err != nil {
+		t.Fatal(err)
+	}
 	handler := &Handler{store: store}
 	items, total, err := handler.AccountPage(ctx, false, 1, 2)
 	if err != nil || total != 3 || len(items) != 2 || !items[0].Visible || !items[1].Visible {
 		t.Fatalf("default visibility: items=%v total=%d err=%v", items, total, err)
+	}
+	if items[0].Pool == nil || items[0].Pool.ID != poolID || items[0].Pool.Name != "Claude" || items[1].Pool != nil {
+		t.Fatalf("pool attribution was not preserved: items=%v", items)
 	}
 	for _, id := range []int64{1, 2} {
 		if err := store.setAccountVisibility(ctx, id, false); err != nil {
