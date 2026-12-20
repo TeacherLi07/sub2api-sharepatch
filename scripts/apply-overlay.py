@@ -147,8 +147,8 @@ def apply_backend(upstream: Path, patch_repo: str) -> None:
         "handler wire sharepatch import",
     )
     insert = (
-        "func ProvideSharepatchHandler(db *sql.DB, cfg *config.Config) (*sharepatch.Handler, error) {\n"
-        "\treturn sharepatch.NewHandler(db, cfg.RunMode)\n"
+        "func ProvideSharepatchHandler(db *sql.DB, cfg *config.Config, accounts *service.AccountService, tokens *service.OpenAITokenProvider) (*sharepatch.Handler, error) {\n"
+        "\th, err := sharepatch.NewHandler(db, cfg.RunMode)\n\tif err == nil {\n\t\th.StartExternal(admin.ExternalAuth(accounts, tokens))\n\t}\n\treturn h, err\n"
         "}\n\n"
     )
     patch_regex(

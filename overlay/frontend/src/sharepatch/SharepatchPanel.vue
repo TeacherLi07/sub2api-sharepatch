@@ -78,7 +78,7 @@
               <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
                 <tr v-for="line in selectedPool.current.lines" :key="line.user_id">
                   <td class="px-4 py-3 text-gray-900 dark:text-white">{{ line.email }}</td>
-                  <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">${{ formatTwoDecimals(line.usd_usage) }}</td>
+                  <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">${{ formatTwoDecimals(line.usd_usage) }}<span v-if="line.external_usd && /[1-9]/.test(line.external_usd)" class="block text-xs text-gray-500">含外部 ${{ formatTwoDecimals(line.external_usd) }}</span></td>
                   <td class="px-4 py-3 text-right text-gray-700 dark:text-gray-200">{{ formatTwoDecimals(line.share_percent) }}%</td>
                   <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.prorated_amount_cny === null ? '—' : `¥${line.prorated_amount_cny}` }}</td>
                   <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.amount_cny === null ? '—' : `¥${line.amount_cny}` }}</td>
@@ -96,7 +96,7 @@
               <div class="overflow-x-auto border-t border-gray-200 dark:border-gray-700">
                 <table class="min-w-full divide-y divide-gray-100 text-sm dark:divide-gray-700">
                   <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-700/60 dark:text-gray-300"><tr><th class="px-4 py-2">成员快照</th><th class="px-4 py-2 text-right">USD 用量</th><th class="px-4 py-2 text-right">占比</th><th class="px-4 py-2 text-right">最终 CNY</th></tr></thead>
-                  <tbody class="divide-y divide-gray-100 dark:divide-gray-700"><tr v-for="line in period.lines" :key="line.user_id"><td class="px-4 py-2 text-gray-800 dark:text-gray-100">{{ line.email }}</td><td class="px-4 py-2 text-right font-mono">${{ formatTwoDecimals(line.usd_usage) }}</td><td class="px-4 py-2 text-right">{{ formatTwoDecimals(line.share_percent) }}%</td><td class="px-4 py-2 text-right font-mono">¥{{ line.amount_cny }}</td></tr></tbody>
+                  <tbody class="divide-y divide-gray-100 dark:divide-gray-700"><tr v-for="line in period.lines" :key="line.user_id"><td class="px-4 py-2 text-gray-800 dark:text-gray-100">{{ line.email }}</td><td class="px-4 py-2 text-right font-mono">${{ formatTwoDecimals(line.usd_usage) }}<span v-if="line.external_usd && /[1-9]/.test(line.external_usd)" class="block text-xs text-gray-500">含外部 ${{ formatTwoDecimals(line.external_usd) }}</span></td><td class="px-4 py-2 text-right">{{ formatTwoDecimals(line.share_percent) }}%</td><td class="px-4 py-2 text-right font-mono">¥{{ line.amount_cny }}</td></tr></tbody>
                 </table>
               </div>
             </details>

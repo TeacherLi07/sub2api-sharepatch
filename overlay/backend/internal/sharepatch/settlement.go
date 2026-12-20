@@ -129,6 +129,9 @@ func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string)
 		return nil, err
 	}
 	users, err := s.loadCycleUsers(ctx, tx, cycleID)
+	if err == nil {
+		err = applyExternal(ctx, tx, cycleID, users, tx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -162,9 +165,9 @@ func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sharepatch_lines
-				(cycle_id, user_id, email_snapshot, usd_usage, share_ratio, amount_cents)
-			VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6)
-		`, cycleID, user.ID, user.Email, unitsDecimal(usageByID[user.ID]), ratio, row.Cents); err != nil {
+				(cycle_id, user_id, email_snapshot, usd_usage, share_ratio, amount_cents, external_usd)
+			VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6,$7)
+		`, cycleID, user.ID, user.Email, unitsDecimal(usageByID[user.ID]), ratio, row.Cents, user.External); err != nil {
 			return nil, err
 		}
 	}
@@ -212,7 +215,7 @@ func loadPeriodLedger(ctx context.Context, q queryer, cycleID int64) (*PeriodLed
 		cycle.EndsAt = &end.Time
 	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT user_id, email_snapshot, usd_usage::text, share_ratio::text, amount_cents
+		SELECT user_id, email_snapshot, usd_usage::text, external_usd::text, share_ratio::text, amount_cents
 		FROM sharepatch_lines WHERE cycle_id = $1 ORDER BY user_id
 	`, cycleID)
 	if err != nil {
@@ -224,7 +227,7 @@ func loadPeriodLedger(ctx context.Context, q queryer, cycleID int64) (*PeriodLed
 		var line BillLine
 		var ratio string
 		var lineCents int64
-		if err := rows.Scan(&line.UserID, &line.Email, &line.USDUsage, &ratio, &lineCents); err != nil {
+		if err := rows.Scan(&line.UserID, &line.Email, &line.USDUsage, &line.External, &ratio, &lineCents); err != nil {
 			return nil, err
 		}
 		d, err := decimal.NewFromString(ratio)

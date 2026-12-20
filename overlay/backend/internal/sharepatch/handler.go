@@ -17,6 +17,7 @@ import (
 
 type Handler struct {
 	store           *Store
+	syncExternal    func(context.Context, int64)
 	standardBilling bool
 	active          atomic.Bool
 	refreshed       atomic.Int64
@@ -200,6 +201,11 @@ func (h *Handler) settle(c *gin.Context, poolID int64) {
 			response.Error(c, http.StatusConflict, err.Error())
 			return
 		}
+	}
+	if h.syncExternal != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		h.syncExternal(ctx, poolID)
+		cancel()
 	}
 	ledger, err := h.store.Settle(c.Request.Context(), poolID, c.GetHeader("Idempotency-Key"))
 	if err != nil {

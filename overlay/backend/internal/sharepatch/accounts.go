@@ -17,10 +17,16 @@ type AccountPoolRef struct {
 	Name string
 }
 
+type ExternalStatus struct {
+	Enabled bool   `json:"enabled"`
+	Failed  bool   `json:"failed"`
+	Synced  string `json:"synced"`
+}
 type AccountSelection struct {
-	ID      int64
-	Visible bool
-	Pool    *AccountPoolRef
+	External ExternalStatus
+	ID       int64
+	Visible  bool
+	Pool     *AccountPoolRef
 }
 
 // IsInvalidAccountPoolAssignmentError recognizes the foreign-key failure raised
@@ -40,6 +46,7 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 	defer tx.Rollback()
 	const from = ` FROM accounts a
         LEFT JOIN sharepatch_account_visibility v ON v.account_id = a.id
+        LEFT JOIN sharepatch_external e ON e.account_id=a.id
         LEFT JOIN sharepatch_account_pools ap ON ap.account_id = a.id
         LEFT JOIN sharepatch_pools p ON p.id = ap.pool_id
         WHERE a.deleted_at IS NULL AND ($1 OR COALESCE(v.visible, TRUE))`
@@ -47,7 +54,7 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+from, includeHidden).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name, COALESCE(e.enabled,false), COALESCE(e.failed,false), COALESCE(to_char(e.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'')`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -56,7 +63,7 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 		var item AccountSelection
 		var poolID sql.NullInt64
 		var poolName sql.NullString
-		if err := rows.Scan(&item.ID, &item.Visible, &poolID, &poolName); err != nil {
+		if err := rows.Scan(&item.ID, &item.Visible, &poolID, &poolName, &item.External.Enabled, &item.External.Failed, &item.External.Synced); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}

@@ -15,6 +15,7 @@ export interface SharepatchLine {
   status?: string
   created_at?: string
   usd_usage: string
+  external_usd?: string
   share_percent: string
   amount_cny: string
 }
@@ -152,6 +153,7 @@ export interface SharepatchAccount {
   usage_updated_at: string | null
   last_used_at: string | null
   visible?: boolean
+  external?: { enabled: boolean; failed: boolean; synced: string }
 }
 
 export interface SharepatchAccountsPage {
@@ -168,6 +170,9 @@ export const sharepatchAccountsAPI = {
       { params: { page, page_size: 20 } },
     )
     return response.data
+  },
+  setExternal: async (id: number, enabled: boolean) => {
+    await apiClient.put(`/admin/sharepatch/accounts/${id}/external`, { enabled })
   },
   setVisibility: async (id: number, visible: boolean) => {
     await apiClient.put(`/admin/sharepatch/accounts/${id}/visibility`, { visible })

@@ -122,6 +122,7 @@ type Cycle struct {
 }
 
 type BillLine struct {
+	External     string `json:"external_usd"`
 	UserID       int64  `json:"user_id"`
 	Email        string `json:"email"`
 	Status       string `json:"status,omitempty"`
@@ -170,6 +171,7 @@ type Dashboard struct {
 }
 
 type userUsage struct {
+	External  string
 	ID        int64
 	Email     string
 	Status    string
@@ -233,6 +235,7 @@ func (s *Store) loadCycleUsers(ctx context.Context, q queryer, cycleID int64) ([
 	var users []userUsage
 	for rows.Next() {
 		var u userUsage
+		u.External = "0"
 		if err := rows.Scan(&u.ID, &u.Email, &u.Status, &u.CreatedAt, &u.USDUsage); err != nil {
 			return nil, err
 		}
@@ -251,6 +254,9 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 		return nil, err
 	}
 	users, err := s.loadCycleUsers(ctx, q, cycleID)
+	if err == nil {
+		err = applyExternal(ctx, q, cycleID, users, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -303,6 +309,7 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 			Status:       user.Status,
 			CreatedAt:    user.CreatedAt.UTC().Format(time.RFC3339Nano),
 			USDUsage:     unitsDecimal(usageByID[user.ID]),
+			External:     user.External,
 			SharePercent: sharePercent,
 		}, AmountCNY: amountCNY, ProratedAmountCNY: proratedAmountCNY})
 	}
@@ -345,7 +352,7 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT c.id, c.pool_id, c.starts_at, c.ends_at, c.amount_cents, c.status,
-		       l.user_id, l.email_snapshot, l.usd_usage::text,
+		       l.user_id, l.email_snapshot, l.usd_usage::text, l.external_usd::text,
 		       l.share_ratio::text, l.amount_cents
 		FROM sharepatch_cycles c
 		JOIN sharepatch_lines l ON l.cycle_id = c.id
@@ -364,7 +371,7 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 		var usage, ratio string
 		var lineCents int64
 		if err := rows.Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cycleCents, &cycle.Status,
-			&line.UserID, &line.Email, &usage, &ratio, &lineCents); err != nil {
+			&line.UserID, &line.Email, &usage, &line.External, &ratio, &lineCents); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}

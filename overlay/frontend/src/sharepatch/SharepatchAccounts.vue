@@ -5,7 +5,7 @@
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white">账号概览</h2>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
           只读展示池归属、容量、状态、用量窗口和最近使用。Codex 优先读取最近采样，过旧时限频补采。
-          <span v-if="isAdmin">勾选「展示」后所有成员可见，新增账号默认展示。</span>
+          <span v-if="isAdmin">勾选「展示」后所有成员可见，新增账号默认展示。非 CLI 用量默认不计。开启后从本期起计入 ID 最小的在用管理员，重新开启会补算暂停期间。</span>
         </p>
       </div>
       <button class="btn btn-secondary" :disabled="loading || savingId !== null" @click="load(page)">刷新</button>
@@ -27,7 +27,17 @@
         </thead>
         <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
           <tr v-for="account in accounts" :key="account.id" :class="{ 'opacity-60': isAdmin && !account.visible }">
-            <td class="max-w-48 break-words px-4 py-3 text-gray-900 dark:text-white">{{ account.name || `账号 #${account.id}` }}</td>
+            <td class="max-w-48 break-words px-4 py-3 text-gray-900 dark:text-white">{{ account.name || `账号 #${account.id}` }}
+              <div v-if="isAdmin && account.external" class="mt-2 text-xs">
+                <label class="flex items-center gap-1" title="归入 ID 最小的在用管理员，从当前周期起统计，重新开启会补算停用期间">
+                  <input type="checkbox" :checked="account.external.enabled" :disabled="loading || savingId !== null" @change="setExternal(account, $event)" />
+                  非 CLI 用量计入管理员
+                </label>
+                <p v-if="account.external.enabled" class="mt-1 text-gray-500">
+                  {{ account.external.failed ? '同步失败 · ' : '' }}{{ account.external.synced ? '上次成功 ' + account.external.synced + ' UTC' : '等待首次同步' }}
+                </p>
+              </div>
+            </td>
             <td class="whitespace-nowrap px-4 py-3">
               <span
                 v-if="account.pool"
@@ -133,6 +143,24 @@ async function load(targetPage = 1) {
     if (version === requestVersion) error.value = '读取账号概览失败，请刷新重试。'
   } finally {
     if (version === requestVersion) loading.value = false
+  }
+}
+
+async function setExternal(account: SharepatchAccount, event: Event) {
+  if (!isAdmin.value || !account.external || savingId.value !== null) return
+  const input = event.target as HTMLInputElement
+  const enabled = input.checked
+  input.checked = account.external.enabled
+  savingId.value = account.id
+  error.value = notice.value = ''
+  try {
+    await sharepatchAccountsAPI.setExternal(account.id, enabled)
+    account.external.enabled = enabled
+    notice.value = enabled ? '已开启，非 CLI 用量计入 ID 最小的在用管理员。' : '已暂停，重新开启会补算停用期间。'
+  } catch {
+    error.value = '保存失败，请检查当前周期、分摊池及订阅账号是否重复。'
+  } finally {
+    savingId.value = null
   }
 }
 

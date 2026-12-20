@@ -27,6 +27,7 @@ func RegisterSharepatchRoutes(
 	admin.POST("/pools", h.CreatePool)
 	admin.GET("/accounts", accounts.SharepatchAccounts(h, true))
 	admin.PUT("/accounts/:id/visibility", h.SetAccountVisibility)
+	admin.PUT("/accounts/:id/external", h.SetExternal)
 	admin.POST("/activation-preview", h.ActivationPreview)
 	admin.POST("/activate", h.Activate)
 	admin.PUT("/current-amount", h.SetCurrentAmount)

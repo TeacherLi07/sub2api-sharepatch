@@ -5,7 +5,7 @@ import { sharepatchAccountsAPI, type SharepatchAccountsPage } from '../api'
 
 const auth = vi.hoisted(() => ({ isAdmin: false }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
-vi.mock('../api', () => ({ sharepatchAccountsAPI: { list: vi.fn(), setVisibility: vi.fn() } }))
+vi.mock('../api', () => ({ sharepatchAccountsAPI: { list: vi.fn(), setVisibility: vi.fn(), setExternal: vi.fn() } }))
 
 function overview(): SharepatchAccountsPage {
   return {
@@ -45,6 +45,22 @@ describe('shared billing account overview', () => {
     await flushPromises()
     expect(wrapper.get('tbody tr').text()).toContain('不参与分摊')
     expect(wrapper.find('select').exists()).toBe(false)
+  })
+
+  it('opts in one subscription independently of visibility', async () => {
+    auth.isAdmin = true
+    const page = overview()
+    page.items[0]!.external = { enabled: false, failed: false, synced: '' }
+    vi.mocked(sharepatchAccountsAPI.list).mockResolvedValue(page)
+    wrapper = render()
+    await flushPromises()
+    const input = wrapper.get('label input')
+    expect((input.element as HTMLInputElement).checked).toBe(false)
+    await input.setValue(true)
+    await flushPromises()
+    expect(sharepatchAccountsAPI.setExternal).toHaveBeenCalledWith(1, true)
+    expect(sharepatchAccountsAPI.setVisibility).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('等待首次同步')
   })
 
   it('lets administrators hide and re-show an account while keeping it manageable', async () => {
