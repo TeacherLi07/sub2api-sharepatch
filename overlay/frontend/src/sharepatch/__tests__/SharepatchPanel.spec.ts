@@ -4,8 +4,9 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SharepatchPanel from '../SharepatchPanel.vue'
 import { sharepatchAPI, type SharepatchDashboard } from '../api'
 
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false }) }))
-vi.mock('../api', () => ({ sharepatchAPI: { getDashboard: vi.fn() } }))
+const auth = vi.hoisted(() => ({ isAdmin: false }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('../api', () => ({ sharepatchAPI: { getDashboard: vi.fn(), settle: vi.fn() } }))
 
 function dashboard(): SharepatchDashboard {
   return {
@@ -30,8 +31,44 @@ describe('shared billing estimates', () => {
 
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => {
+    auth.isAdmin = false
+    vi.restoreAllMocks()
     wrapper?.unmount()
     document.body.innerHTML = ''
+  })
+
+  it('shows the estimate and last conversion in browser time', async () => {
+    const data = dashboard()
+    const line = data.pools[0]!.current!.lines[0]!
+    const quoted_at = '2026-02-02T18:30:00Z'
+    line.external_status = 'estimated'
+    line.external_usd = '0.25'
+    line.external_notes = [{ reason: '同步失败', quoted_at }]
+    vi.mocked(sharepatchAPI.getDashboard).mockResolvedValue(data)
+    wrapper = mount(SharepatchPanel)
+    await flushPromises()
+    expect(wrapper.text()).toContain('含外部 $0.25（估计）')
+    expect(wrapper.get('tbody span[title]').attributes('title')).toContain(new Date(quoted_at).toLocaleString('zh-CN', { hour12: false }))
+  })
+
+  it('only confirms the displayed cycle and reuses the settlement key', async () => {
+    auth.isAdmin = true
+    vi.mocked(sharepatchAPI.getDashboard).mockResolvedValue(dashboard())
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const settle = vi.mocked(sharepatchAPI.settle)
+      .mockRejectedValueOnce(new Error('EXTERNAL_CONFIRM:1'))
+      .mockRejectedValueOnce(new Error('EXTERNAL_CONFIRM:1'))
+      .mockResolvedValueOnce({ cycle: dashboard().pools[0]!.current!.cycle!, lines: [] })
+    wrapper = mount(SharepatchPanel)
+    await flushPromises()
+    const button = wrapper.findAll('button').find(item => item.text().includes('结算本池'))!
+    await button.trigger('click')
+    await flushPromises()
+    expect(settle).toHaveBeenCalledTimes(1)
+    await button.trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(settle).toHaveBeenLastCalledWith(1, settle.mock.calls[0]![1], '1')
   })
 
   it('keeps the external breakdown through pending and zero refreshes', async () => {

@@ -21,7 +21,9 @@ export interface SharepatchLine {
 }
 
 export interface SharepatchCurrentLine extends Omit<SharepatchLine, 'amount_cny'> {
-  external_status?: 'ready' | 'pending'
+  external_status?: 'ready' | 'pending' | 'estimated'
+  external_unavailable?: boolean
+  external_notes?: { reason: string; quoted_at?: string }[]
   amount_cny: string | null
   prorated_amount_cny: string | null
 }
@@ -121,9 +123,10 @@ export const sharepatchAPI = {
     const response = await apiClient.put<SharepatchCycle>(`/admin/sharepatch/pools/${poolID}/current-amount`, { total_cny: totalCNY })
     return response.data
   },
-  settle: async (poolID: number, idempotencyKey: string) => {
+  settle: async (poolID: number, idempotencyKey: string, confirmCycle?: string) => {
     const response = await apiClient.post<SharepatchPeriod>(`/admin/sharepatch/pools/${poolID}/settlements`, undefined, {
       headers: { 'Idempotency-Key': idempotencyKey },
+      params: confirmCycle ? { confirm_external_cycle: confirmCycle } : undefined,
     })
     return response.data
   },

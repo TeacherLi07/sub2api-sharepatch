@@ -54,6 +54,10 @@ func (s *Store) SetCurrentAmount(ctx context.Context, poolID, amountCents int64)
 }
 
 func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string) (*PeriodLedger, error) {
+	return s.settleExternal(ctx, poolID, idempotencyKey, externalClose{})
+}
+
+func (s *Store) settleExternal(ctx context.Context, poolID int64, idempotencyKey string, opts externalClose) (*PeriodLedger, error) {
 	if poolID <= 0 {
 		return nil, errors.New("billing pool ID is required")
 	}
@@ -118,6 +122,9 @@ func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string)
 		}
 		return nil, err
 	}
+	if opts.ConfirmCycle != 0 && opts.ConfirmCycle != cycleID {
+		return nil, errors.New("账单周期已变化，请刷新后重试")
+	}
 	// SHARE places every concurrent balance deduction and roster write wholly
 	// before or after the database-clock boundary. Each pool still settles its
 	// own cycle; the shared lock only serializes the short commit boundary.
@@ -130,7 +137,7 @@ func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string)
 	}
 	users, err := s.loadCycleUsers(ctx, tx, cycleID)
 	if err == nil {
-		err = applyExternal(ctx, tx, cycleID, users, tx)
+		err = applyExternal(ctx, tx, cycleID, users, tx, opts)
 	}
 	if err != nil {
 		return nil, err
@@ -181,6 +188,13 @@ func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string)
 		INSERT INTO sharepatch_cycles (pool_id, starts_at, amount_cents, status)
 		VALUES ($1, $2, $3, 'current') RETURNING id
 	`, poolID, boundary, amountCents).Scan(&nextCycleID); err != nil {
+		return nil, err
+	}
+	// Never reuse a quote in another cycle, including disabled accounts.
+	if _, err = tx.ExecContext(ctx, `UPDATE sharepatch_external e SET window_cycle=coalesce(e.window_cycle,$2),
+   quote=NULL,quoted_at=NULL,quote_usd=NULL,quote_cli=NULL,quote_reason='新周期等待换算'
+   FROM sharepatch_account_pools p WHERE p.pool_id=$1 AND p.account_id=e.account_id
+   AND (e.window_cycle IS NULL OR e.quote IS NOT NULL)`, poolID, nextCycleID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `

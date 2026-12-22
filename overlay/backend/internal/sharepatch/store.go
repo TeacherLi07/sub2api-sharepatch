@@ -141,7 +141,9 @@ type CurrentPreview struct {
 }
 
 type CurrentBillLine struct {
-	ExternalStatus string `json:"external_status,omitempty"`
+	ExternalUnavailable bool           `json:"external_unavailable,omitempty"`
+	ExternalNotes       []externalNote `json:"external_notes,omitempty"`
+	ExternalStatus      string         `json:"external_status,omitempty"`
 	BillLine
 	AmountCNY         *string `json:"amount_cny"`
 	ProratedAmountCNY *string `json:"prorated_amount_cny"`
@@ -172,13 +174,15 @@ type Dashboard struct {
 }
 
 type userUsage struct {
-	ExternalStatus string
-	External       string
-	ID             int64
-	Email          string
-	Status         string
-	CreatedAt      time.Time
-	USDUsage       string
+	ExternalUnavailable bool
+	ExternalNotes       []externalNote
+	ExternalStatus      string
+	External            string
+	ID                  int64
+	Email               string
+	Status              string
+	CreatedAt           time.Time
+	USDUsage            string
 }
 
 type queryer interface {
@@ -257,7 +261,7 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 	}
 	users, err := s.loadCycleUsers(ctx, q, cycleID)
 	if err == nil {
-		err = applyExternal(ctx, q, cycleID, users, nil)
+		err = applyExternal(ctx, q, cycleID, users, nil, externalClose{})
 	}
 	if err != nil {
 		return nil, err
@@ -313,7 +317,12 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 			USDUsage:     unitsDecimal(usageByID[user.ID]),
 			External:     user.External,
 			SharePercent: sharePercent,
-		}, ExternalStatus: user.ExternalStatus, AmountCNY: amountCNY, ProratedAmountCNY: proratedAmountCNY})
+		},
+			ExternalUnavailable: user.ExternalUnavailable,
+			ExternalNotes:       user.ExternalNotes,
+			ExternalStatus:      user.ExternalStatus,
+			AmountCNY:           amountCNY, ProratedAmountCNY: proratedAmountCNY,
+		})
 	}
 	return preview, nil
 }

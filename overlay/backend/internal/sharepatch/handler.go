@@ -202,12 +202,25 @@ func (h *Handler) settle(c *gin.Context, poolID int64) {
 			return
 		}
 	}
+	var opts externalClose
+	if raw := c.Query("confirm_external_cycle"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "invalid confirmation cycle")
+			return
+		}
+		opts.ConfirmCycle = id
+	}
 	if h.syncExternal != nil {
+		if err := h.store.db.QueryRowContext(c.Request.Context(), "SELECT clock_timestamp()").Scan(&opts.SyncStarted); err != nil {
+			response.Error(c, 500, "failed to start external sync")
+			return
+		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 		h.syncExternal(ctx, poolID)
 		cancel()
 	}
-	ledger, err := h.store.Settle(c.Request.Context(), poolID, c.GetHeader("Idempotency-Key"))
+	ledger, err := h.store.settleExternal(c.Request.Context(), poolID, c.GetHeader("Idempotency-Key"), opts)
 	if err != nil {
 		sharepatchLogger.Error("settlement failed", "error", safeSharepatchError(err))
 		response.Error(c, http.StatusConflict, err.Error())

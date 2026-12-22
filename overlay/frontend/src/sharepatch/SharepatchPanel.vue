@@ -80,8 +80,8 @@
                   <td class="px-4 py-3 text-gray-900 dark:text-white">{{ line.email }}</td>
                   <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">
                     ${{ formatTwoDecimals(line.usd_usage) }}
-                    <span v-if="line.external_usd && (line.external_status || /[1-9]/.test(line.external_usd))" class="block text-xs text-gray-500">
-                      含外部 ${{ formatTwoDecimals(line.external_usd) }}<template v-if="line.external_status === 'pending'">（有账号待换算）</template>
+                    <span v-if="line.external_usd && (line.external_status || /[1-9]/.test(line.external_usd))" :title="externalHint(line.external_notes)" class="block text-xs text-gray-500">
+                      含外部 {{ line.external_unavailable ? '—' : '$' + formatTwoDecimals(line.external_usd) }}<template v-if="line.external_status === 'pending'">（有账号待换算）</template><template v-else-if="line.external_status === 'estimated'">（估计）</template>
                     </span>
                   </td>
                   <td class="px-4 py-3 text-right text-gray-700 dark:text-gray-200">{{ formatTwoDecimals(line.share_percent) }}%</td>
@@ -131,7 +131,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
-import { sharepatchAPI, type SharepatchActivationPreview, type SharepatchDashboard } from './api'
+import { sharepatchAPI, type SharepatchActivationPreview, type SharepatchDashboard, type SharepatchCurrentLine } from './api'
 import { sharepatchLog } from './logging'
 
 const authStore = useAuthStore()
@@ -160,6 +160,12 @@ function validCNY(value: string): boolean {
 function formatTwoDecimals(value: string | number | null | undefined): string {
   const amount = Number(value)
   return Number.isFinite(amount) ? amount.toFixed(2) : '0.00'
+}
+
+function externalHint(notes: SharepatchCurrentLine['external_notes']) {
+  return notes?.map(({ reason, quoted_at }) => quoted_at
+    ? `${reason}（上次换算 ${new Date(quoted_at).toLocaleString('zh-CN', { hour12: false })}）`
+    : reason).join('\n')
 }
 
 function formatDate(value: string): string {
@@ -268,7 +274,18 @@ async function settle() {
   const key = loadPendingSettlementKey(poolID) ?? (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`)
   savePendingSettlementKey(poolID, key)
   try {
-    const ledger = await sharepatchAPI.settle(poolID, key)
+    const ledger = await sharepatchAPI.settle(poolID, key).catch(async (err: unknown) => {
+      const cycle = /^EXTERNAL_CONFIRM:(\d+)$/.exec(apiError(err))?.[1]
+      if (!cycle) throw err
+      if (cycle !== String(selectedPool.value?.current?.cycle?.id)) {
+        throw new Error('账单周期已变化，请刷新后重试。')
+      }
+      if (!window.confirm(`本池第 ${cycle} 期仍有账号无法完成外部用量换算。继续结算将采用本期上次成功的估计值，没有估计值的部分暂不计入。数据补齐后将在后续周期补差或抵扣。是否继续？`)) {
+        return null
+      }
+      return sharepatchAPI.settle(poolID, key, cycle)
+    })
+    if (!ledger) return
     savePendingSettlementKey(poolID, null)
     notice.value = `${selectedPool.value?.pool.name ?? '本池'}周期 #${ledger.cycle.id} 的账单已固化。`
     await loadDashboard()

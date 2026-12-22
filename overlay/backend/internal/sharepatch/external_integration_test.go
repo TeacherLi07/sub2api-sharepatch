@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"strings"
-
-	"github.com/gin-gonic/gin"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestExternalSettlement(t *testing.T) {
@@ -69,7 +69,7 @@ func TestExternalSettlement(t *testing.T) {
 	toggle("2", true, 409)
 	save := func(cli, extra int) {
 		data := fmt.Sprintf(`{"balance_unit":"credit","group_by":"day","data":[{"date":"%s","totals":{"credits":%d},"clients":[{"client_id":"CODEX_CLI","credits":%d},{"client_id":"NEW","credits":%d}]}]}`, today.Format(time.DateOnly), cli+extra, cli, extra)
-		must(s.saveDays(ctx, 1, today, today, []byte(data)))
+		must(s.saveBatch(ctx, 1, today, today, []byte(data), true))
 	}
 	if preview("100.00000000") != "pending" {
 		t.Fatal("waiting for first sync")
@@ -113,4 +113,65 @@ func TestExternalSettlement(t *testing.T) {
 		t.Fatal(old)
 	}
 	preview("110.00000000")
+
+	// An extra local charge without new CLI data must not double the quote.
+	charge("d")
+	save(240, 28)
+	if preview("210.00000000") != "estimated" {
+		t.Fatal("expected last quote with carry")
+	}
+	exec("UPDATE sharepatch_external SET failed=true")
+	if preview("210.00000000") != "estimated" {
+		t.Fatal("failed sync lost quote")
+	}
+	var cycle int64
+	must(db.QueryRowContext(ctx, "SELECT id FROM sharepatch_cycles WHERE pool_id=$1 AND status='current'", pool).Scan(&cycle))
+	if _, err = s.Settle(ctx, pool, "estimate"); err == nil || err.Error() != fmt.Sprintf("EXTERNAL_CONFIRM:%d", cycle) {
+		t.Fatalf("missing confirmation: %v", err)
+	}
+	opts := externalClose{ConfirmCycle: cycle}
+	estimated, err := s.settleExternal(ctx, pool, "estimate", opts)
+	must(err)
+	if estimated.Lines[0].External != "10.00000000" {
+		t.Fatal(estimated)
+	}
+	preview("0.00000000")
+	if _, err = s.settleExternal(ctx, pool, "stale", opts); err == nil {
+		t.Fatal("accepted stale confirmation")
+	}
+	// The open window now has $200 / 160 CLI * 24 extra = $30.
+	// $20 was recognized ($10 offset the old negative carry), so only $10 remains.
+	save(320, 36)
+	preview("10.00000000")
+	replay, err := s.settleExternal(ctx, pool, "estimate", opts)
+	must(err)
+	if replay.Cycle.ID != cycle {
+		t.Fatal("estimate retry closed a new cycle")
+	}
+	preview("10.00000000")
+	_, err = s.Settle(ctx, pool, "reconciled")
+	must(err)
+	save(320, 36)
+	preview("0.00000000")
+
+	// No quote at the first close: carry the charge forward without billing it twice.
+	charge("e")
+	save(320, 44)
+	if preview("100.00000000") != "pending" {
+		t.Fatal("missing CLI increment")
+	}
+	must(db.QueryRowContext(ctx, "SELECT id FROM sharepatch_cycles WHERE pool_id=$1 AND status='current'", pool).Scan(&cycle))
+	_, err = s.settleExternal(ctx, pool, "deferred", externalClose{ConfirmCycle: cycle})
+	must(err)
+	save(400, 44)
+	preview("10.00000000")
+	// A partial backfill must not replace the last usable quote.
+	must(s.saveBatch(ctx, 1, today, today, []byte(`{"balance_unit":"credit","group_by":"day","data":[]}`), false))
+	if preview("10.00000000") != "estimated" {
+		t.Fatal("partial sync replaced quote")
+	}
+	save(400, 44)
+	if preview("10.00000000") != "ready" {
+		t.Fatal("sync did not recover")
+	}
 }

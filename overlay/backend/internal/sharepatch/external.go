@@ -29,8 +29,8 @@ func (h *Handler) SetExternal(c *gin.Context) {
 	if *body.Enabled {
 		var result sql.Result
 		result, err = h.store.db.ExecContext(ctx, `
- INSERT INTO sharepatch_external(account_id,workspace,enabled,since_day)
- SELECT a.id,trim(a.credentials->>'chatgpt_account_id'),true,(c.starts_at AT TIME ZONE 'UTC')::date
+ INSERT INTO sharepatch_external(account_id,workspace,enabled,window_cycle,since_day)
+ SELECT a.id,trim(a.credentials->>'chatgpt_account_id'),true,c.id,(c.starts_at AT TIME ZONE 'UTC')::date
  FROM accounts a JOIN sharepatch_account_pools p ON p.account_id=a.id
  JOIN sharepatch_cycles c ON c.pool_id=p.pool_id AND c.status='current'
  WHERE a.id=$1 AND a.deleted_at IS NULL AND a.platform='openai' AND a.type='oauth'
@@ -84,6 +84,7 @@ func (h *Handler) StartExternal(auth ExternalAuth) {
 		for rows.Next() {
 			var t task
 			if rows.Scan(&t.id, &t.workspace, &t.start) == nil {
+				t.start = time.Date(t.start.Year(), t.start.Month(), t.start.Day(), 0, 0, 0, 0, time.UTC)
 				tasks = append(tasks, t)
 			}
 		}
@@ -91,7 +92,12 @@ func (h *Handler) StartExternal(auth ExternalAuth) {
 		for _, t := range tasks {
 			err := h.store.collect(ctx, auth, t.id, t.workspace, t.start)
 			if err != nil {
-				_, _ = h.store.db.ExecContext(ctx, "UPDATE sharepatch_external SET failed=true WHERE account_id=$1", t.id)
+				mark, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				_, _ = h.store.db.ExecContext(mark, "UPDATE sharepatch_external SET failed=true WHERE account_id=$1", t.id)
+				stop()
+				if ctx.Err() != nil {
+					return
+				}
 			}
 		}
 	}
@@ -180,7 +186,7 @@ func (s *Store) collect(ctx context.Context, auth ExternalAuth, id int64, worksp
 		if err != nil || res.StatusCode != 200 {
 			return invalidCredits
 		}
-		if err = s.saveDays(ctx, id, start, end, data); err != nil {
+		if err = s.saveBatch(ctx, id, start, end, data, end.Equal(today)); err != nil {
 			return err
 		}
 		start = end.AddDate(0, 0, 1)
@@ -188,7 +194,7 @@ func (s *Store) collect(ctx context.Context, auth ExternalAuth, id int64, worksp
 	return nil
 }
 
-func (s *Store) saveDays(ctx context.Context, id int64, start, end time.Time, data []byte) error {
+func (s *Store) saveBatch(ctx context.Context, id int64, start, end time.Time, data []byte, final bool) error {
 	var payload struct {
 		Unit  string      `json:"balance_unit"`
 		Group string      `json:"group_by"`
@@ -202,7 +208,7 @@ func (s *Store) saveDays(ctx context.Context, id int64, start, end time.Time, da
 		return err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, "UPDATE sharepatch_external SET through_day=greatest(through_day,$2), synced_at=clock_timestamp(), failed=false WHERE account_id=$1 AND enabled RETURNING account_id", id, end.Format(time.DateOnly)).Scan(&id); err != nil {
+	if err = tx.QueryRowContext(ctx, "UPDATE sharepatch_external SET through_day=greatest(through_day,$2), quote_reason='正在补查历史用量' WHERE account_id=$1 AND enabled RETURNING account_id", id, end.Format(time.DateOnly)).Scan(&id); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -222,104 +228,10 @@ func (s *Store) saveDays(ctx context.Context, id int64, start, end time.Time, da
 			return err
 		}
 	}
+	if final {
+		if err = updateQuote(ctx, tx, id, end, seen); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
-}
-
-// Settlement locks the configuration before reading. Collectors lock their
-// configuration row before replacing any observation, so the snapshot cannot
-// change between conversion and advancing the daily cursors.
-func applyExternal(ctx context.Context, q queryer, cycle int64, users []userUsage, settle *sql.Tx) error {
-	if settle != nil {
-		if _, err := settle.ExecContext(ctx, "LOCK TABLE sharepatch_external IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-			return err
-		}
-	}
-	rows, err := q.QueryContext(ctx, `
- SELECT e.account_id,e.carry,
- (SELECT CASE WHEN bool_and(observed.cli > observed.settled_cli AND observed.day IS NOT NULL)
-              THEN sum(c.usd_amount) END
-  FROM sharepatch_usage_charges c
-  LEFT JOIN sharepatch_external_days observed ON observed.account_id=c.account_id
-    AND observed.day=(c.created_at AT TIME ZONE 'UTC')::date
-  WHERE c.account_id=e.account_id AND c.cycle_id=$1),
- sum(d.cli-d.settled_cli) FILTER(WHERE d.day >= (b.starts_at AT TIME ZONE 'UTC')::date),
- sum(d.extra-d.settled_extra)
- FROM sharepatch_cycles b JOIN sharepatch_account_pools p ON b.pool_id=p.pool_id
- JOIN sharepatch_external e ON e.account_id=p.account_id AND e.enabled
- LEFT JOIN sharepatch_external_days d ON d.account_id=e.account_id
- WHERE b.id=$1 GROUP BY e.account_id ORDER BY sum(d.extra-d.settled_extra) DESC,e.account_id`, cycle)
-	if err != nil {
-		return err
-	}
-	type entry struct {
-		id              int64
-		carry           decimal.Decimal
-		extra, usd, cli decimal.NullDecimal
-	}
-	var entries []entry
-	for rows.Next() {
-		var v entry
-		if err = rows.Scan(&v.id, &v.carry, &v.usd, &v.cli, &v.extra); err != nil {
-			rows.Close()
-			return err
-		}
-		entries = append(entries, v)
-	}
-	rows.Close()
-	if rows.Err() != nil || len(entries) == 0 {
-		return rows.Err()
-	}
-	var admin int64
-	err = q.QueryRowContext(ctx, `SELECT id FROM users WHERE role='admin' AND status='active' AND deleted_at IS NULL ORDER BY id LIMIT 1`).Scan(&admin)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for i := range users {
-		u := &users[i]
-		if u.ID != admin {
-			continue
-		}
-		local, err := decimal.NewFromString(u.USDUsage)
-		if err != nil {
-			return err
-		}
-		total := local
-		u.ExternalStatus = "ready"
-		for _, v := range entries {
-			if !v.extra.Valid {
-				// Enabled but no daily observations yet. Leave settlement cursors untouched.
-				u.ExternalStatus = "pending"
-				continue
-			}
-			delta := v.carry
-			convertible := v.usd.Valid && v.cli.Valid && v.usd.Decimal.IsPositive() && v.cli.Decimal.IsPositive()
-			if convertible {
-				delta = delta.Add(v.usd.Decimal.Mul(v.extra.Decimal).DivRound(v.cli.Decimal, 8))
-			} else {
-				u.ExternalStatus = "pending"
-			}
-			if !convertible && delta.IsZero() {
-				continue
-			}
-			next := total.Add(delta)
-			total = decimal.Max(decimal.Zero, next)
-			if settle != nil {
-				if _, err = settle.ExecContext(ctx, "UPDATE sharepatch_external SET carry=$2 WHERE account_id=$1", v.id, next.Sub(total)); err != nil {
-					return err
-				}
-				if !convertible {
-					continue
-				}
-				if _, err = settle.ExecContext(ctx, `UPDATE sharepatch_external_days SET settled_extra=extra,settled_cli=cli WHERE account_id=$1 AND (settled_extra<>extra OR settled_cli<>cli)`, v.id); err != nil {
-					return err
-				}
-			}
-		}
-		u.USDUsage = total.StringFixed(8)
-		u.External = total.Sub(local).StringFixed(8)
-	}
-	return nil
 }
