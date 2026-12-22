@@ -34,6 +34,28 @@ describe('shared billing estimates', () => {
     document.body.innerHTML = ''
   })
 
+  it('keeps the external breakdown through pending and zero refreshes', async () => {
+    const response = (external_usd: string, external_status: 'pending' | 'ready') => {
+      const data = dashboard()
+      Object.assign(data.pools[0]!.current!.lines[0]!, { external_usd, external_status })
+      return data
+    }
+    vi.mocked(sharepatchAPI.getDashboard)
+      .mockResolvedValueOnce(response('0.25', 'ready'))
+      .mockResolvedValueOnce(response('0', 'pending'))
+      .mockResolvedValueOnce(response('0', 'ready'))
+    wrapper = mount(SharepatchPanel)
+    await flushPromises()
+    expect(wrapper.text()).toContain('含外部 $0.25')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('含外部 $0.00（有账号待换算）')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('含外部 $0.00')
+    expect(wrapper.text()).not.toContain('待换算')
+  })
+
   it('shows both amounts and explains their distinct meaning on hover', async () => {
     vi.mocked(sharepatchAPI.getDashboard).mockResolvedValue(dashboard())
     wrapper = mount(SharepatchPanel, { attachTo: document.body })

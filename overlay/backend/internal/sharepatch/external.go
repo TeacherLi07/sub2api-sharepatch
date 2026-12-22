@@ -246,15 +246,15 @@ func applyExternal(ctx context.Context, q queryer, cycle int64, users []userUsag
  sum(d.extra-d.settled_extra)
  FROM sharepatch_cycles b JOIN sharepatch_account_pools p ON b.pool_id=p.pool_id
  JOIN sharepatch_external e ON e.account_id=p.account_id AND e.enabled
- JOIN sharepatch_external_days d ON d.account_id=e.account_id
+ LEFT JOIN sharepatch_external_days d ON d.account_id=e.account_id
  WHERE b.id=$1 GROUP BY e.account_id ORDER BY sum(d.extra-d.settled_extra) DESC,e.account_id`, cycle)
 	if err != nil {
 		return err
 	}
 	type entry struct {
-		id           int64
-		carry, extra decimal.Decimal
-		usd, cli     decimal.NullDecimal
+		id              int64
+		carry           decimal.Decimal
+		extra, usd, cli decimal.NullDecimal
 	}
 	var entries []entry
 	for rows.Next() {
@@ -287,11 +287,19 @@ func applyExternal(ctx context.Context, q queryer, cycle int64, users []userUsag
 			return err
 		}
 		total := local
+		u.ExternalStatus = "ready"
 		for _, v := range entries {
+			if !v.extra.Valid {
+				// Enabled but no daily observations yet. Leave settlement cursors untouched.
+				u.ExternalStatus = "pending"
+				continue
+			}
 			delta := v.carry
 			convertible := v.usd.Valid && v.cli.Valid && v.usd.Decimal.IsPositive() && v.cli.Decimal.IsPositive()
 			if convertible {
-				delta = delta.Add(v.usd.Decimal.Mul(v.extra).DivRound(v.cli.Decimal, 8))
+				delta = delta.Add(v.usd.Decimal.Mul(v.extra.Decimal).DivRound(v.cli.Decimal, 8))
+			} else {
+				u.ExternalStatus = "pending"
 			}
 			if !convertible && delta.IsZero() {
 				continue

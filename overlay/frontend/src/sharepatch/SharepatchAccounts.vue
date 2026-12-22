@@ -34,7 +34,7 @@
                   非 CLI 用量计入管理员
                 </label>
                 <p v-if="account.external.enabled" class="mt-1 text-gray-500">
-                  {{ account.external.failed ? '同步失败 · ' : '' }}{{ account.external.synced ? '上次成功 ' + account.external.synced + ' UTC' : '等待首次同步' }}
+                  {{ account.external.failed ? '同步失败 · ' : '' }}{{ account.external.synced ? '上次成功 ' + formatDate(account.external.synced) : '等待首次同步' }}
                 </p>
               </div>
             </td>

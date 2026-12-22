@@ -21,6 +21,7 @@ export interface SharepatchLine {
 }
 
 export interface SharepatchCurrentLine extends Omit<SharepatchLine, 'amount_cny'> {
+  external_status?: 'ready' | 'pending'
   amount_cny: string | null
   prorated_amount_cny: string | null
 }

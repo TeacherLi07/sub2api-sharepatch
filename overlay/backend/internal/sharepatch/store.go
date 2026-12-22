@@ -141,6 +141,7 @@ type CurrentPreview struct {
 }
 
 type CurrentBillLine struct {
+	ExternalStatus string `json:"external_status,omitempty"`
 	BillLine
 	AmountCNY         *string `json:"amount_cny"`
 	ProratedAmountCNY *string `json:"prorated_amount_cny"`
@@ -171,12 +172,13 @@ type Dashboard struct {
 }
 
 type userUsage struct {
-	External  string
-	ID        int64
-	Email     string
-	Status    string
-	CreatedAt time.Time
-	USDUsage  string
+	ExternalStatus string
+	External       string
+	ID             int64
+	Email          string
+	Status         string
+	CreatedAt      time.Time
+	USDUsage       string
 }
 
 type queryer interface {
@@ -311,7 +313,7 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 			USDUsage:     unitsDecimal(usageByID[user.ID]),
 			External:     user.External,
 			SharePercent: sharePercent,
-		}, AmountCNY: amountCNY, ProratedAmountCNY: proratedAmountCNY})
+		}, ExternalStatus: user.ExternalStatus, AmountCNY: amountCNY, ProratedAmountCNY: proratedAmountCNY})
 	}
 	return preview, nil
 }

@@ -54,7 +54,7 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+from, includeHidden).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name, COALESCE(e.enabled,false), COALESCE(e.failed,false), COALESCE(to_char(e.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'')`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name, COALESCE(e.enabled,false), COALESCE(e.failed,false), COALESCE(to_char(e.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),'')`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}

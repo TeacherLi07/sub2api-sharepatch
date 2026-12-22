@@ -47,6 +47,18 @@ describe('shared billing account overview', () => {
     expect(wrapper.find('select').exists()).toBe(false)
   })
 
+  it('shows the last successful sync in browser local time after a failure', async () => {
+    auth.isAdmin = true
+    const page = overview()
+    const synced = '2026-01-01T19:30:00Z'
+    page.items[0]!.external = { enabled: true, failed: true, synced }
+    vi.mocked(sharepatchAccountsAPI.list).mockResolvedValue(page)
+    wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).toContain('同步失败 · 上次成功 ' + new Date(synced).toLocaleString('zh-CN', { hour12: false }))
+    expect(wrapper.text()).not.toContain(' UTC')
+  })
+
   it('opts in one subscription independently of visibility', async () => {
     auth.isAdmin = true
     const page = overview()

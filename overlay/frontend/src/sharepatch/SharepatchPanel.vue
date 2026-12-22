@@ -78,7 +78,12 @@
               <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
                 <tr v-for="line in selectedPool.current.lines" :key="line.user_id">
                   <td class="px-4 py-3 text-gray-900 dark:text-white">{{ line.email }}</td>
-                  <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">${{ formatTwoDecimals(line.usd_usage) }}<span v-if="line.external_usd && /[1-9]/.test(line.external_usd)" class="block text-xs text-gray-500">含外部 ${{ formatTwoDecimals(line.external_usd) }}</span></td>
+                  <td class="px-4 py-3 text-right font-mono text-gray-700 dark:text-gray-200">
+                    ${{ formatTwoDecimals(line.usd_usage) }}
+                    <span v-if="line.external_usd && (line.external_status || /[1-9]/.test(line.external_usd))" class="block text-xs text-gray-500">
+                      含外部 ${{ formatTwoDecimals(line.external_usd) }}<template v-if="line.external_status === 'pending'">（有账号待换算）</template>
+                    </span>
+                  </td>
                   <td class="px-4 py-3 text-right text-gray-700 dark:text-gray-200">{{ formatTwoDecimals(line.share_percent) }}%</td>
                   <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.prorated_amount_cny === null ? '—' : `¥${line.prorated_amount_cny}` }}</td>
                   <td class="px-4 py-3 text-right font-mono text-gray-900 dark:text-white">{{ line.amount_cny === null ? '—' : `¥${line.amount_cny}` }}</td>

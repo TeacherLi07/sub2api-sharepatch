@@ -49,7 +49,7 @@ func TestExternalSettlement(t *testing.T) {
  SELECT id,pool_id,2,1,1,$1,100 FROM sharepatch_cycles WHERE status='current' AND pool_id=$2`, key, pool)
 	}
 	charge("a")
-	preview := func(want string) {
+	preview := func(want string) string {
 		var id int64
 		must(db.QueryRowContext(ctx, "SELECT id FROM sharepatch_cycles WHERE status='current' AND pool_id=$1", pool).Scan(&id))
 		p, err := s.currentPreview(ctx, db, id, "UTC")
@@ -57,16 +57,37 @@ func TestExternalSettlement(t *testing.T) {
 		if p.TotalUSD != want {
 			t.Fatalf("usage %s want %s", p.TotalUSD, want)
 		}
+		if p.Lines[1].ExternalStatus != "" {
+			t.Fatal("unexpected external status for member")
+		}
+		return p.Lines[0].ExternalStatus
 	}
-	preview("100.00000000")
+	if preview("100.00000000") != "" {
+		t.Fatal("disabled account")
+	}
 	toggle("1", true, 200)
 	toggle("2", true, 409)
 	save := func(cli, extra int) {
 		data := fmt.Sprintf(`{"balance_unit":"credit","group_by":"day","data":[{"date":"%s","totals":{"credits":%d},"clients":[{"client_id":"CODEX_CLI","credits":%d},{"client_id":"NEW","credits":%d}]}]}`, today.Format(time.DateOnly), cli+extra, cli, extra)
 		must(s.saveDays(ctx, 1, today, today, []byte(data)))
 	}
+	if preview("100.00000000") != "pending" {
+		t.Fatal("waiting for first sync")
+	}
 	save(0, 20)
-	preview("100.00000000")
+	if preview("100.00000000") != "pending" {
+		t.Fatal("missing CLI credits")
+	}
+	exec(`UPDATE sharepatch_external SET synced_at='2026-01-02 03:30:00+08'`)
+	accounts, _, err := h.AccountPage(ctx, true, 1, 20)
+	must(err)
+	if accounts[0].External.Synced != "2026-01-01T19:30:00Z" {
+		t.Fatal(accounts)
+	}
+	save(80, 0)
+	if preview("100.00000000") != "ready" {
+		t.Fatal("zero external usage")
+	}
 	save(80, 20)
 	save(80, 20)
 	preview("125.00000000")
