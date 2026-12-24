@@ -157,7 +157,7 @@ export interface SharepatchAccount {
   usage_updated_at: string | null
   last_used_at: string | null
   visible?: boolean
-  external?: { enabled: boolean; failed: boolean; synced: string }
+  external?: { enabled: boolean; failed: boolean; synced: string; reason?: string }
 }
 
 export interface SharepatchAccountsPage {

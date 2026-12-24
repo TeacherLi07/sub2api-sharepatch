@@ -59,6 +59,17 @@ describe('shared billing account overview', () => {
     expect(wrapper.text()).not.toContain(' UTC')
   })
 
+  it('explains an incomplete breakdown without claiming a successful sync', async () => {
+    auth.isAdmin = true
+    const page = overview()
+    const reason = '上游分客户端用量数据不完整或异常'
+    page.items[0]!.external = { enabled: true, failed: true, synced: '', reason }
+    vi.mocked(sharepatchAccountsAPI.list).mockResolvedValue(page)
+    wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).toContain(reason + ' · 等待首次同步')
+  })
+
   it('opts in one subscription independently of visibility', async () => {
     auth.isAdmin = true
     const page = overview()

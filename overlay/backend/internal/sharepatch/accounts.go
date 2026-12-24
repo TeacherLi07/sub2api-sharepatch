@@ -21,6 +21,7 @@ type ExternalStatus struct {
 	Enabled bool   `json:"enabled"`
 	Failed  bool   `json:"failed"`
 	Synced  string `json:"synced"`
+	Reason  string `json:"reason,omitempty"`
 }
 type AccountSelection struct {
 	External ExternalStatus
@@ -54,7 +55,7 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+from, includeHidden).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name, COALESCE(e.enabled,false), COALESCE(e.failed,false), COALESCE(to_char(e.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),'')`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, COALESCE(v.visible, TRUE), p.id, p.name, COALESCE(e.enabled,false), COALESCE(e.failed,false), COALESCE(e.quote_reason,''), COALESCE(to_char(e.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),'')`+from+` ORDER BY a.id LIMIT $2 OFFSET $3`, includeHidden, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -63,7 +64,7 @@ func (h *Handler) AccountPage(ctx context.Context, includeHidden bool, page, pag
 		var item AccountSelection
 		var poolID sql.NullInt64
 		var poolName sql.NullString
-		if err := rows.Scan(&item.ID, &item.Visible, &poolID, &poolName, &item.External.Enabled, &item.External.Failed, &item.External.Synced); err != nil {
+		if err := rows.Scan(&item.ID, &item.Visible, &poolID, &poolName, &item.External.Enabled, &item.External.Failed, &item.External.Reason, &item.External.Synced); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}

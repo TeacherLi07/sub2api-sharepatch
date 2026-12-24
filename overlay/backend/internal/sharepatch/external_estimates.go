@@ -11,56 +11,37 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// Called with the account configuration locked, after the final page. Only
-// compare USD and CLI for the same UTC days. A permanently missing historical
-// day must not prevent pricing the remaining external credits.
-func updateQuote(ctx context.Context, tx *sql.Tx, id int64, end time.Time, seen map[string]bool) error {
-	var usd, cli, extra, recognized decimal.Decimal
-	var prevUSD, prevCLI decimal.NullDecimal
-	var gap, chargedToday bool
-	day := end.Format(time.DateOnly)
-	err := tx.QueryRowContext(ctx, `
- WITH charges AS (
-   SELECT (c.created_at AT TIME ZONE 'UTC')::date AS day, sum(c.usd_amount) AS usd
+// The first pool cycle can contain opening balances from before per-request
+// charging. Only use the logs to split those balances across accounts/days
+// when they reproduce every user's opening amount at ledger precision.
+const externalCharges = `
+ WITH periods AS (
+   SELECT b.id,b.starts_at
    FROM sharepatch_external e JOIN sharepatch_account_pools p ON p.account_id=e.account_id
    JOIN sharepatch_cycles b ON b.pool_id=p.pool_id AND b.id>=e.window_cycle
-   JOIN sharepatch_usage_charges c ON c.cycle_id=b.id AND c.account_id=e.account_id
-   WHERE e.account_id=$1 GROUP BY 1
- ), matched AS (
-   SELECT c.day,c.usd,d.cli-d.settled_cli AS cli FROM charges c
-   LEFT JOIN sharepatch_external_days d ON d.account_id=$1 AND d.day=c.day
- )
- -- Prefer complete days so intra-day reporting lag cannot inflate the rate.
- SELECT coalesce(sum(usd) FILTER (WHERE cli>0 AND day<$2::date),sum(usd) FILTER (WHERE cli>0),0),
-        coalesce(sum(cli) FILTER (WHERE cli>0 AND day<$2::date),sum(cli) FILTER (WHERE cli>0),0),
-        coalesce(bool_or(day >= $2::date-1 AND coalesce(cli,0)<=0),false),
-        coalesce(bool_or(day=$2::date),false),
-        (SELECT coalesce(sum(extra-settled_extra),0) FROM sharepatch_external_days WHERE account_id=$1),
-        e.recognized,e.quote_usd,e.quote_cli
- FROM sharepatch_external e LEFT JOIN matched ON true WHERE e.account_id=$1 GROUP BY e.account_id`, id, day).Scan(&usd, &cli, &gap, &chargedToday, &extra, &recognized, &prevUSD, &prevCLI)
-	if err != nil {
-		return err
-	}
-	reason := ""
-	switch {
-	case len(seen) == 0:
-		reason = "上游未返回用量数据"
-	case gap || chargedToday && !seen[day]:
-		reason = "近期扣费日缺少 CLI 数据"
-	case !usd.IsPositive() || !cli.IsPositive():
-		reason = "暂无可匹配的本地扣费和 CLI 增量"
-	case prevUSD.Valid && prevCLI.Valid && usd.GreaterThan(prevUSD.Decimal) && cli.Equal(prevCLI.Decimal):
-		reason = "本地扣费已增加，CLI 数据尚未更新"
-	}
-	if reason != "" {
-		_, err = tx.ExecContext(ctx, `UPDATE sharepatch_external SET failed=false,synced_at=clock_timestamp(),quote_reason=$2 WHERE account_id=$1`, id, reason)
-		return err
-	}
-	quote := usd.Mul(extra).DivRound(cli, 8).Sub(recognized)
-	_, err = tx.ExecContext(ctx, `UPDATE sharepatch_external SET failed=false,synced_at=clock_timestamp(),
- quote_reason='',quote=$2,quoted_at=clock_timestamp(),quote_usd=$3,quote_cli=$4 WHERE account_id=$1`, id, quote, usd, cli)
-	return err
-}
+   WHERE e.account_id=$1
+ ), opening AS (
+   SELECT o.cycle_id,o.user_id,o.usd_usage FROM sharepatch_cycle_openings o
+   JOIN periods b ON o.cycle_id=b.id WHERE o.usd_usage>0
+ ), logs AS (
+   SELECT b.id AS cycle_id,l.user_id,l.account_id,l.created_at,round(l.actual_cost,8) AS usd
+   FROM periods b JOIN usage_logs l ON l.created_at>=b.starts_at
+     AND l.created_at < greatest(
+       (SELECT applied_at FROM sharepatch_schema_migrations WHERE version='003_billing_pools'),
+       (SELECT activated_at FROM sharepatch_state WHERE id=1))
+   WHERE EXISTS (SELECT FROM opening WHERE cycle_id=b.id) AND l.billing_type=0 AND l.actual_cost>0
+ ), mismatch AS (
+   SELECT FROM opening o FULL JOIN
+     (SELECT cycle_id,user_id,sum(usd) AS usd FROM logs GROUP BY 1,2) l USING(cycle_id,user_id)
+   WHERE coalesce(o.usd_usage,0)<>coalesce(l.usd,0)
+ ), charges AS (
+   SELECT (created_at AT TIME ZONE 'UTC')::date AS day,sum(usd) AS usd FROM (
+     SELECT c.created_at,c.usd_amount AS usd FROM sharepatch_usage_charges c
+     JOIN periods b ON c.cycle_id=b.id WHERE c.account_id=$1
+     UNION ALL
+     SELECT created_at,usd FROM logs WHERE account_id=$1 AND NOT EXISTS (SELECT FROM mismatch)
+   ) u GROUP BY 1
+ )`
 
 type externalClose struct {
 	ConfirmCycle int64
@@ -90,12 +71,12 @@ func applyExternal(ctx context.Context, q queryer, cycle int64, users []userUsag
 	}
 	rows, err := q.QueryContext(ctx, `
  SELECT e.account_id,e.carry,e.quote,e.quoted_at,
- CASE WHEN e.failed THEN '同步失败'
-      WHEN e.quote_reason<>'' THEN e.quote_reason
+ CASE WHEN e.quote_reason<>'' THEN e.quote_reason
+      WHEN e.failed THEN '同步失败'
+      WHEN e.quote_cli IS NOT NULL THEN '等待分客户端用量同步'
       WHEN e.synced_at < $2 THEN '结算前同步未完成'
-      WHEN EXISTS (SELECT 1 FROM sharepatch_usage_charges c
-          WHERE c.cycle_id=b.id AND c.account_id=e.account_id
-          AND (c.created_at AT TIME ZONE 'UTC')::date > e.through_day) THEN '新扣费日尚未同步'
+      WHEN e.through_day IS NULL OR e.through_day < (now() AT TIME ZONE 'UTC')::date-1
+        THEN '尚未同步至上一个 UTC 日'
       ELSE '' END
  FROM sharepatch_cycles b JOIN sharepatch_account_pools p ON b.pool_id=p.pool_id
  JOIN sharepatch_external e ON e.account_id=p.account_id AND e.enabled
@@ -173,12 +154,6 @@ func applyExternal(ctx context.Context, q queryer, cycle int64, users []userUsag
      WHERE account_id=$1`, v.id, next.Sub(total), v.reason != "")
 			if err != nil {
 				return err
-			}
-			if v.reason == "" {
-				if _, err = settle.ExecContext(ctx, `UPDATE sharepatch_external_days SET settled_extra=extra,settled_cli=cli
-      WHERE account_id=$1 AND (settled_extra<>extra OR settled_cli<>cli)`, v.id); err != nil {
-					return err
-				}
 			}
 		}
 		u.USDUsage = total.StringFixed(8)

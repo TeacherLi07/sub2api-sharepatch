@@ -59,7 +59,7 @@ func OpenPostgresTestFixture(t *testing.T) (context.Context, *sql.DB) {
 			balance NUMERIC(20,8) NOT NULL DEFAULT 0, frozen_balance NUMERIC(20,8) NOT NULL DEFAULT 0
 		)`,
 		`CREATE TABLE usage_logs (
-			id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, billing_type SMALLINT NOT NULL,
+			id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, account_id BIGINT, billing_type SMALLINT NOT NULL,
 			actual_cost NUMERIC(20,10) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 		)`,
 		`CREATE INDEX usage_logs_created_at_idx ON usage_logs (created_at)`,
