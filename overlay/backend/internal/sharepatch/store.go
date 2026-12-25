@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math/big"
 	"sort"
 	"strings"
 	"time"
@@ -113,12 +112,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 type Cycle struct {
-	ID        int64      `json:"id"`
-	PoolID    int64      `json:"pool_id"`
-	StartsAt  time.Time  `json:"starts_at"`
-	EndsAt    *time.Time `json:"ends_at,omitempty"`
-	AmountCNY string     `json:"amount_cny"`
-	Status    string     `json:"status"`
+	AllocationMode string     `json:"allocation_mode"`
+	ID             int64      `json:"id"`
+	PoolID         int64      `json:"pool_id"`
+	StartsAt       time.Time  `json:"starts_at"`
+	EndsAt         *time.Time `json:"ends_at,omitempty"`
+	AmountCNY      string     `json:"amount_cny"`
+	Status         string     `json:"status"`
 }
 
 type BillLine struct {
@@ -129,6 +129,7 @@ type BillLine struct {
 	CreatedAt    string `json:"created_at,omitempty"`
 	USDUsage     string `json:"usd_usage"`
 	SharePercent string `json:"share_percent"`
+	FeePercent   string `json:"fee_percent"`
 	AmountCNY    string `json:"amount_cny"`
 }
 
@@ -145,8 +146,9 @@ type CurrentBillLine struct {
 	ExternalNotes       []externalNote `json:"external_notes,omitempty"`
 	ExternalStatus      string         `json:"external_status,omitempty"`
 	BillLine
-	AmountCNY         *string `json:"amount_cny"`
-	ProratedAmountCNY *string `json:"prorated_amount_cny"`
+	AmountCNY          *string `json:"amount_cny"`
+	NonlinearAmountCNY *string `json:"nonlinear_amount_cny,omitempty"`
+	ProratedAmountCNY  *string `json:"prorated_amount_cny"`
 }
 
 type PeriodLedger struct {
@@ -202,14 +204,14 @@ func (s *Store) state(ctx context.Context) (bool, string, error) {
 	return active, timezone, nil
 }
 
-func (s *Store) cycle(ctx context.Context, q queryer, cycleID int64) (*Cycle, error) {
+func loadCycle(ctx context.Context, q queryer, cycleID int64) (*Cycle, error) {
 	var cycle Cycle
 	var cents int64
 	var end sql.NullTime
 	err := q.QueryRowContext(ctx, `
-		SELECT id, pool_id, starts_at, ends_at, amount_cents, status
+		SELECT id, pool_id, starts_at, ends_at, amount_cents, status, allocation_mode
 		FROM sharepatch_cycles WHERE id = $1
-	`, cycleID).Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cents, &cycle.Status)
+	`, cycleID).Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cents, &cycle.Status, &cycle.AllocationMode)
 	if err != nil {
 		return nil, err
 	}
@@ -250,12 +252,12 @@ func (s *Store) loadCycleUsers(ctx context.Context, q queryer, cycleID int64) ([
 	return users, rows.Err()
 }
 
-func usageUnits(user userUsage) (*big.Int, error) {
-	return decimalUnits(user.USDUsage)
+func percent(ratio decimal.Decimal) string {
+	return ratio.Shift(2).StringFixed(8)
 }
 
 func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, timezone string) (*CurrentPreview, error) {
-	cycle, err := s.cycle(ctx, q, cycleID)
+	cycle, err := loadCycle(ctx, q, cycleID)
 	if err != nil {
 		return nil, err
 	}
@@ -266,27 +268,13 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 	if err != nil {
 		return nil, err
 	}
-	inputs := make([]allocationInput, 0, len(users))
-	usageByID := make(map[int64]*big.Int, len(users))
-	for _, user := range users {
-		units, err := usageUnits(user)
-		if err != nil {
-			return nil, err
-		}
-		inputs = append(inputs, allocationInput{UserID: user.ID, Units: units})
-		usageByID[user.ID] = units
-	}
 	cents, err := parseCNYCents(cycle.AmountCNY)
 	if err != nil {
 		return nil, err
 	}
-	allocations, total, err := allocateCents(inputs, cents)
-	if err != nil && len(inputs) != 0 {
+	allocationByID, total, err := allocateBill(users, cents, cycle.AllocationMode, true)
+	if err != nil {
 		return nil, err
-	}
-	allocationByID := make(map[int64]allocation, len(allocations))
-	for _, row := range allocations {
-		allocationByID[row.UserID] = row
 	}
 	location, err := time.LoadLocation(timezone)
 	if err != nil {
@@ -304,23 +292,21 @@ func (s *Store) currentPreview(ctx context.Context, q queryer, cycleID int64, ti
 	}
 	for _, user := range users {
 		row := allocationByID[user.ID]
-		amountCNY, proratedAmountCNY := currentCNYEstimates(row, total, cents, elapsed, end.Sub(cycle.StartsAt))
-		sharePercent := row.SharePercent
-		if sharePercent == "" {
-			sharePercent = "0.00000000"
-		}
+		amountCNY, proratedAmountCNY := currentCNYEstimates(row, total, cents, elapsed, end.Sub(cycle.StartsAt), cycle.AllocationMode)
 		preview.Lines = append(preview.Lines, CurrentBillLine{BillLine: BillLine{
 			UserID:       user.ID,
 			Email:        user.Email,
 			Status:       user.Status,
 			CreatedAt:    user.CreatedAt.UTC().Format(time.RFC3339Nano),
-			USDUsage:     unitsDecimal(usageByID[user.ID]),
+			USDUsage:     unitsDecimal(row.Units),
 			External:     user.External,
-			SharePercent: sharePercent,
+			SharePercent: percent(row.UsageRatio),
+			FeePercent:   percent(row.FeeRatio),
 		},
 			ExternalUnavailable: user.ExternalUnavailable,
 			ExternalNotes:       user.ExternalNotes,
 			ExternalStatus:      user.ExternalStatus,
+			NonlinearAmountCNY:  row.TrialCNY,
 			AmountCNY:           amountCNY, ProratedAmountCNY: proratedAmountCNY,
 		})
 	}
@@ -362,9 +348,9 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT c.id, c.pool_id, c.starts_at, c.ends_at, c.amount_cents, c.status,
+		SELECT c.id, c.pool_id, c.starts_at, c.ends_at, c.amount_cents, c.status, c.allocation_mode,
 		       l.user_id, l.email_snapshot, l.usd_usage::text, l.external_usd::text,
-		       l.share_ratio::text, l.amount_cents
+		       l.share_ratio, COALESCE(l.fee_ratio, l.share_ratio), l.amount_cents
 		FROM sharepatch_cycles c
 		JOIN sharepatch_lines l ON l.cycle_id = c.id
 		WHERE c.status = 'settled'
@@ -379,10 +365,10 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 		var end sql.NullTime
 		var cycleCents int64
 		var line BillLine
-		var usage, ratio string
+		var ratio, fee decimal.Decimal
 		var lineCents int64
-		if err := rows.Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cycleCents, &cycle.Status,
-			&line.UserID, &line.Email, &usage, &line.External, &ratio, &lineCents); err != nil {
+		if err := rows.Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cycleCents, &cycle.Status, &cycle.AllocationMode,
+			&line.UserID, &line.Email, &line.USDUsage, &line.External, &ratio, &fee, &lineCents); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -390,13 +376,8 @@ func (s *Store) Dashboard(ctx context.Context) (*Dashboard, error) {
 			cycle.EndsAt = &end.Time
 		}
 		cycle.AmountCNY = formatCNY(cycleCents)
-		line.USDUsage = usage
-		ratioDecimal, err := decimal.NewFromString(ratio)
-		if err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		line.SharePercent = ratioDecimal.Mul(decimal.NewFromInt(100)).StringFixed(8)
+		line.SharePercent = percent(ratio)
+		line.FeePercent = percent(fee)
 		line.AmountCNY = formatCNY(lineCents)
 		poolIndex, ok := ledgerByPool[cycle.PoolID]
 		if !ok {

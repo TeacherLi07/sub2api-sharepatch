@@ -19,7 +19,7 @@ func TestCurrentCNYEstimatesPreserveRemaindersAtAndAfterMonthEnd(t *testing.T) {
 	end := expectedMonthEnd(start, time.UTC)
 	for _, asOf := range []time.Time{end, end.Add(48 * time.Hour)} {
 		for i, row := range rows {
-			whole, prorated := currentCNYEstimates(row, total, 2, elapsedInMonth(start, end, asOf), end.Sub(start))
+			whole, prorated := currentCNYEstimates(row, total, 2, elapsedInMonth(start, end, asOf), end.Sub(start), linear)
 			want := []string{"0.01", "0.01", "0.00"}[i]
 			if whole == nil || prorated == nil || *whole != want || *prorated != want {
 				t.Fatalf("user %d estimates = %v, %v; want both %s", row.UserID, whole, prorated, want)
@@ -33,7 +33,7 @@ func TestZeroUsagePreviewAmountsAreNullButSettlementStillAllocates(t *testing.T)
 	if err != nil || rows[0].Cents != 100 {
 		t.Fatalf("zero usage settlement allocation = %v, %v", rows, err)
 	}
-	whole, prorated := currentCNYEstimates(rows[0], total, 100, time.Hour, 30*24*time.Hour)
+	whole, prorated := currentCNYEstimates(rows[0], total, 100, time.Hour, 30*24*time.Hour, linear)
 	data, err := json.Marshal(CurrentBillLine{BillLine: BillLine{AmountCNY: "1.00"}, AmountCNY: whole, ProratedAmountCNY: prorated})
 	if err != nil {
 		t.Fatal(err)

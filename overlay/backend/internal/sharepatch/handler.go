@@ -175,6 +175,27 @@ func (h *Handler) setCurrentAmount(c *gin.Context, poolID int64) {
 	response.Success(c, cycle)
 }
 
+func (h *Handler) SetPoolAllocationMode(c *gin.Context) {
+	if !h.standardBilling {
+		response.Error(c, http.StatusConflict, "shared billing requires standard mode")
+		return
+	}
+	poolID, ok := parsePositiveID(c.Param("pool_id"))
+	var req struct {
+		CycleID int64  `json:"cycle_id" binding:"gt=0"`
+		Mode    string `json:"allocation_mode" binding:"oneof=linear nonlinear_v1"`
+	}
+	if !ok || c.ShouldBindJSON(&req) != nil {
+		response.BadRequest(c, "invalid billing pool, cycle or allocation mode")
+		return
+	}
+	if err := h.store.SetAllocationMode(c.Request.Context(), poolID, req.CycleID, req.Mode); err != nil {
+		response.Error(c, http.StatusConflict, err.Error())
+		return
+	}
+	response.Success(c, req)
+}
+
 func (h *Handler) Settle(c *gin.Context) {
 	h.settle(c, 0)
 }
@@ -203,6 +224,15 @@ func (h *Handler) settle(c *gin.Context, poolID int64) {
 		}
 	}
 	var opts externalClose
+	if c.Query("cycle_id") != "" || c.Query("allocation_mode") != "" {
+		id, ok := parsePositiveID(c.Query("cycle_id"))
+		mode := c.Query("allocation_mode")
+		if !ok || (mode != linear && mode != nonlinearV1) {
+			response.BadRequest(c, "invalid cycle or allocation mode")
+			return
+		}
+		opts.ExpectedCycle, opts.ExpectedMode = id, mode
+	}
 	if raw := c.Query("confirm_external_cycle"); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id <= 0 {

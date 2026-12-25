@@ -72,7 +72,7 @@ func TestPostgresExistingSharepatchDataMigratesIntoGPTAndClaudePools(t *testing.
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{"003_billing_pools.sql", "004_external.sql", "005_external_estimates.sql"} {
+	for _, name := range []string{"003_billing_pools.sql", "004_external.sql", "005_external_estimates.sql", "006_allocation_mode.sql"} {
 		migration, err := migrationFiles.ReadFile("migrations/" + name)
 		if err != nil {
 			t.Fatal(err)

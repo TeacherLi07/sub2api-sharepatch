@@ -211,7 +211,7 @@ func (s *Store) Activate(ctx context.Context, startsAt time.Time, amountCents in
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.cycle(ctx, s.db, cycleID)
+	return loadCycle(ctx, s.db, cycleID)
 }
 
 func loadBackfillUsers(ctx context.Context, q queryer, startsAt, cutoff time.Time) ([]backfillUser, error) {

@@ -3,9 +3,9 @@ package sharepatch
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"time"
 
@@ -50,7 +50,26 @@ func (s *Store) SetCurrentAmount(ctx context.Context, poolID, amountCents int64)
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.cycle(ctx, s.db, cycleID)
+	return loadCycle(ctx, s.db, cycleID)
+}
+
+func (s *Store) SetAllocationMode(ctx context.Context, poolID, cycleID int64, mode string) error {
+	if mode != linear && mode != nonlinearV1 {
+		return errors.New("不支持的分摊模式")
+	}
+	// UPDATE serializes with settlement's FOR UPDATE and rechecks status
+	// after waiting, so a stale switch can never edit a finalized cycle.
+	var id int64
+	err := s.db.QueryRowContext(ctx, `
+        UPDATE sharepatch_cycles SET allocation_mode = $3
+        WHERE pool_id = $1 AND id = $2 AND status = 'current'
+          AND EXISTS (SELECT 1 FROM sharepatch_state WHERE id = 1 AND active)
+        RETURNING id
+    `, poolID, cycleID, mode).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("账单周期已变化，请刷新后重试")
+	}
+	return err
 }
 
 func (s *Store) Settle(ctx context.Context, poolID int64, idempotencyKey string) (*PeriodLedger, error) {
@@ -111,18 +130,22 @@ func (s *Store) settleExternal(ctx context.Context, poolID int64, idempotencyKey
 	}
 	var cycleID int64
 	var amountCents int64
+	var mode string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT id, amount_cents
+		SELECT id, amount_cents, allocation_mode
 		FROM sharepatch_cycles
 		WHERE pool_id = $1 AND status = 'current'
 		FOR UPDATE
-	`, poolID).Scan(&cycleID, &amountCents); err != nil {
+	`, poolID).Scan(&cycleID, &amountCents, &mode); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("billing pool not found")
 		}
 		return nil, err
 	}
-	if opts.ConfirmCycle != 0 && opts.ConfirmCycle != cycleID {
+	if opts.ExpectedMode != "" && opts.ExpectedMode != mode {
+		return nil, errors.New("分摊模式已变化，请刷新后重试")
+	}
+	if (opts.ExpectedCycle != 0 && opts.ExpectedCycle != cycleID) || (opts.ConfirmCycle != 0 && opts.ConfirmCycle != cycleID) {
 		return nil, errors.New("账单周期已变化，请刷新后重试")
 	}
 	// SHARE places every concurrent balance deduction and roster write wholly
@@ -145,49 +168,38 @@ func (s *Store) settleExternal(ctx context.Context, poolID int64, idempotencyKey
 	if len(users) == 0 {
 		return nil, errors.New("cannot settle a cycle without participants")
 	}
-	inputs := make([]allocationInput, 0, len(users))
-	usageByID := make(map[int64]*big.Int, len(users))
-	for _, user := range users {
-		units, err := usageUnits(user)
-		if err != nil {
-			return nil, err
-		}
-		inputs = append(inputs, allocationInput{UserID: user.ID, Units: units})
-		usageByID[user.ID] = units
-	}
-	allocations, totalUnits, err := allocateCents(inputs, amountCents)
+	allocationByID, _, err := allocateBill(users, amountCents, mode, false)
 	if err != nil {
 		return nil, err
 	}
-	allocationByID := make(map[int64]allocation, len(allocations))
-	for _, row := range allocations {
-		allocationByID[row.UserID] = row
-	}
 	for _, user := range users {
 		row := allocationByID[user.ID]
-		ratio := "0.00000000000000000000"
-		if totalUnits.Sign() > 0 {
-			ratio = decimal.NewFromBigInt(usageByID[user.ID], 0).
-				DivRound(decimal.NewFromBigInt(totalUnits, 0), 20).StringFixed(20)
-		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sharepatch_lines
-				(cycle_id, user_id, email_snapshot, usd_usage, share_ratio, amount_cents, external_usd)
-			VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6,$7)
-		`, cycleID, user.ID, user.Email, unitsDecimal(usageByID[user.ID]), ratio, row.Cents, user.External); err != nil {
+				(cycle_id, user_id, email_snapshot, usd_usage, share_ratio, fee_ratio, amount_cents, external_usd)
+			VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6::numeric, $7, $8)
+		`, cycleID, user.ID, user.Email, unitsDecimal(row.Units), row.UsageRatio, row.FeeRatio, row.Cents, user.External); err != nil {
 			return nil, err
 		}
 	}
+	params := "{}"
+	if mode == nonlinearV1 {
+		snapshot, err := json.Marshal(nonlinearParameters)
+		if err != nil {
+			return nil, err
+		}
+		params = string(snapshot)
+	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE sharepatch_cycles SET status = 'settled', ends_at = $1, settled_at = $1 WHERE id = $2
-	`, boundary, cycleID); err != nil {
+		UPDATE sharepatch_cycles SET status = 'settled', ends_at = $1, settled_at = $1, allocation_params = $3 WHERE id = $2
+	`, boundary, cycleID, params); err != nil {
 		return nil, err
 	}
 	var nextCycleID int64
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO sharepatch_cycles (pool_id, starts_at, amount_cents, status)
-		VALUES ($1, $2, $3, 'current') RETURNING id
-	`, poolID, boundary, amountCents).Scan(&nextCycleID); err != nil {
+		INSERT INTO sharepatch_cycles (pool_id, starts_at, amount_cents, status, allocation_mode)
+		VALUES ($1, $2, $3, 'current', $4) RETURNING id
+	`, poolID, boundary, amountCents, mode).Scan(&nextCycleID); err != nil {
 		return nil, err
 	}
 	// Never reuse a quote in another cycle, including disabled accounts.
@@ -215,40 +227,28 @@ func (s *Store) settleExternal(ctx context.Context, poolID int64, idempotencyKey
 }
 
 func loadPeriodLedger(ctx context.Context, q queryer, cycleID int64) (*PeriodLedger, error) {
-	var cycle Cycle
-	var end sql.NullTime
-	var cents int64
-	if err := q.QueryRowContext(ctx, `
-		SELECT id, pool_id, starts_at, ends_at, amount_cents, status
-		FROM sharepatch_cycles WHERE id = $1
-	`, cycleID).Scan(&cycle.ID, &cycle.PoolID, &cycle.StartsAt, &end, &cents, &cycle.Status); err != nil {
+	cycle, err := loadCycle(ctx, q, cycleID)
+	if err != nil {
 		return nil, err
 	}
-	cycle.AmountCNY = formatCNY(cents)
-	if end.Valid {
-		cycle.EndsAt = &end.Time
-	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT user_id, email_snapshot, usd_usage::text, external_usd::text, share_ratio::text, amount_cents
+		SELECT user_id, email_snapshot, usd_usage::text, external_usd::text, share_ratio, COALESCE(fee_ratio, share_ratio), amount_cents
 		FROM sharepatch_lines WHERE cycle_id = $1 ORDER BY user_id
 	`, cycleID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	ledger := &PeriodLedger{Cycle: cycle, Lines: []BillLine{}}
+	ledger := &PeriodLedger{Cycle: *cycle, Lines: []BillLine{}}
 	for rows.Next() {
 		var line BillLine
-		var ratio string
+		var ratio, fee decimal.Decimal
 		var lineCents int64
-		if err := rows.Scan(&line.UserID, &line.Email, &line.USDUsage, &line.External, &ratio, &lineCents); err != nil {
+		if err := rows.Scan(&line.UserID, &line.Email, &line.USDUsage, &line.External, &ratio, &fee, &lineCents); err != nil {
 			return nil, err
 		}
-		d, err := decimal.NewFromString(ratio)
-		if err != nil {
-			return nil, err
-		}
-		line.SharePercent = d.Mul(decimal.NewFromInt(100)).StringFixed(8)
+		line.SharePercent = percent(ratio)
+		line.FeePercent = percent(fee)
 		line.AmountCNY = formatCNY(lineCents)
 		ledger.Lines = append(ledger.Lines, line)
 	}

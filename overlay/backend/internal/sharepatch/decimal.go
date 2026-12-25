@@ -12,14 +12,15 @@ const meterStart = "10000000.00000000"
 
 type allocationInput struct {
 	UserID int64
-	Units  *big.Int // USD rounded to 8 places, in 1e-8 USD units
+	Units  *big.Int // USD in 1e-8 units or a fixed-point allocation weight
 }
 
 type allocation struct {
-	UserID       int64
-	Units        *big.Int
-	Cents        int64
-	SharePercent string
+	UserID               int64
+	Units                *big.Int
+	Cents                int64
+	UsageRatio, FeeRatio decimal.Decimal
+	TrialCNY             *string
 }
 
 func decimalUnits(raw string) (*big.Int, error) {
@@ -85,7 +86,7 @@ func allocateCents(inputs []allocationInput, totalCents int64) ([]allocation, *b
 		share := totalCents / int64(len(ordered))
 		remainder := totalCents % int64(len(ordered))
 		for i, row := range ordered {
-			result[i] = allocation{UserID: row.UserID, Units: new(big.Int).Set(row.Units), Cents: share, SharePercent: "0.00000000"}
+			result[i] = allocation{UserID: row.UserID, Units: new(big.Int).Set(row.Units), Cents: share, UsageRatio: decimal.Zero, FeeRatio: decimal.Zero}
 			if int64(i) < remainder {
 				result[i].Cents++
 			}
@@ -126,9 +127,8 @@ func allocateCents(inputs []allocationInput, totalCents int64) ([]allocation, *b
 
 	denomDecimal := decimal.NewFromBigInt(totalUnits, 0)
 	for i := range result {
-		percent := decimal.NewFromBigInt(result[i].Units, 0).
-			DivRound(denomDecimal, 20).Mul(decimal.NewFromInt(100))
-		result[i].SharePercent = percent.StringFixed(8)
+		ratio := decimal.NewFromBigInt(result[i].Units, 0).DivRound(denomDecimal, 20)
+		result[i].UsageRatio, result[i].FeeRatio = ratio, ratio
 	}
 	return result, totalUnits, nil
 }

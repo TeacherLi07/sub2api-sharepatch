@@ -33,5 +33,6 @@ func RegisterSharepatchRoutes(
 	admin.PUT("/current-amount", h.SetCurrentAmount)
 	admin.POST("/settlements", h.Settle)
 	admin.PUT("/pools/:pool_id/current-amount", h.SetPoolCurrentAmount)
+	admin.PUT("/pools/:pool_id/allocation-mode", h.SetPoolAllocationMode)
 	admin.POST("/pools/:pool_id/settlements", h.SettlePool)
 }

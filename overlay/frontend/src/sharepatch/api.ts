@@ -1,6 +1,9 @@
 import { apiClient } from '@/api/client'
 
+export type AllocationMode = 'linear' | 'nonlinear_v1'
+
 export interface SharepatchCycle {
+  allocation_mode: AllocationMode
   id: number
   pool_id: number
   starts_at: string
@@ -17,6 +20,7 @@ export interface SharepatchLine {
   usd_usage: string
   external_usd?: string
   share_percent: string
+  fee_percent: string
   amount_cny: string
 }
 
@@ -25,6 +29,7 @@ export interface SharepatchCurrentLine extends Omit<SharepatchLine, 'amount_cny'
   external_unavailable?: boolean
   external_notes?: { reason: string; quoted_at?: string }[]
   amount_cny: string | null
+  nonlinear_amount_cny?: string
   prorated_amount_cny: string | null
 }
 
@@ -123,10 +128,16 @@ export const sharepatchAPI = {
     const response = await apiClient.put<SharepatchCycle>(`/admin/sharepatch/pools/${poolID}/current-amount`, { total_cny: totalCNY })
     return response.data
   },
-  settle: async (poolID: number, idempotencyKey: string, confirmCycle?: string) => {
+  setAllocationMode: async (poolID: number, cycleID: number, mode: AllocationMode) => {
+    await apiClient.put(`/admin/sharepatch/pools/${poolID}/allocation-mode`, {
+      cycle_id: cycleID,
+      allocation_mode: mode,
+    })
+  },
+  settle: async (poolID: number, idempotencyKey: string, cycle: SharepatchCycle, confirmCycle?: string) => {
     const response = await apiClient.post<SharepatchPeriod>(`/admin/sharepatch/pools/${poolID}/settlements`, undefined, {
       headers: { 'Idempotency-Key': idempotencyKey },
-      params: confirmCycle ? { confirm_external_cycle: confirmCycle } : undefined,
+      params: { cycle_id: cycle.id, allocation_mode: cycle.allocation_mode, confirm_external_cycle: confirmCycle },
     })
     return response.data
   },

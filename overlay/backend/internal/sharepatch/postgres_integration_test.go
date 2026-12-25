@@ -128,8 +128,8 @@ func TestPostgresLifecycleAndGuards(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sharepatch_schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatal(err)
 	}
-	if migrationCount != 5 {
-		t.Fatalf("migration rows = %d, want exactly five", migrationCount)
+	if migrationCount != 6 {
+		t.Fatalf("migration rows = %d, want exactly six", migrationCount)
 	}
 	startsAt := time.Now().UTC().Add(-time.Hour)
 	if _, err := db.ExecContext(ctx, `INSERT INTO usage_cleanup_tasks (status) VALUES ('pending')`); err != nil {

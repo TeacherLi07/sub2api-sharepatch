@@ -44,8 +44,10 @@ const externalCharges = `
  )`
 
 type externalClose struct {
-	ConfirmCycle int64
-	SyncStarted  time.Time
+	ExpectedMode  string
+	ExpectedCycle int64
+	ConfirmCycle  int64
+	SyncStarted   time.Time
 }
 
 type externalNote struct {

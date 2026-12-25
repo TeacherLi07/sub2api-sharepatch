@@ -46,7 +46,7 @@ func proratedCNY(units, totalUnits *big.Int, cents int64, elapsed, duration time
 	return &amount
 }
 
-func currentCNYEstimates(row allocation, totalUnits *big.Int, cents int64, elapsed, duration time.Duration) (*string, *string) {
+func currentCNYEstimates(row allocation, totalUnits *big.Int, cents int64, elapsed, duration time.Duration, mode string) (*string, *string) {
 	if totalUnits.Sign() == 0 {
 		return nil, nil
 	}
@@ -54,6 +54,10 @@ func currentCNYEstimates(row allocation, totalUnits *big.Int, cents int64, elaps
 	if elapsed == duration {
 		// Include deterministic cent remainders in both columns at 100%.
 		return &amount, &amount
+	}
+	if mode == nonlinearV1 {
+		// Prorate the displayed allocation, including its remainder cent.
+		return &amount, proratedCNY(big.NewInt(1), big.NewInt(1), row.Cents, elapsed, duration)
 	}
 	return &amount, proratedCNY(row.Units, totalUnits, cents, elapsed, duration)
 }
